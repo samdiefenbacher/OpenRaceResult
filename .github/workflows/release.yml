@@ -1,0 +1,45 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build UI
+        working-directory: web
+        run: npm ci && npm run build
+      - run: go test ./...
+      - name: macOS app
+        run: scripts/package-macos.sh "${GITHUB_REF_NAME}"
+      - name: Windows exe (with icon)
+        run: |
+          go install github.com/tc-hib/go-winres@latest
+          go-winres simply --icon art/logo/icon-1024.png --product-name OpenRaceResult \
+            --file-description "OpenRaceResult race timing" --product-version "${GITHUB_REF_NAME#v}" --file-version "${GITHUB_REF_NAME#v}"
+          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+            -o dist/OpenRaceResult.exe .
+          (cd dist && zip -q "OpenRaceResult-windows-${GITHUB_REF_NAME}.zip" OpenRaceResult.exe)
+      - name: Linux binary
+        run: |
+          GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o dist/openraceresult .
+          (cd dist && tar czf "OpenRaceResult-linux-amd64-${GITHUB_REF_NAME}.tar.gz" openraceresult)
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
