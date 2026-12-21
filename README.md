@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/img/lockup.png" alt="OpenRaceResult" width="640">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/lockup-dark.png">
+    <img src="docs/img/lockup-light.png" alt="OpenRaceResult" width="520">
+  </picture>
 </p>
 
 <p align="center">
@@ -18,7 +21,12 @@
 
 ---
 
-<p align="center"><img src="docs/img/live.png" alt="Live view: runs leaderboard, device status and every passing" width="100%"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/live-dark.png">
+    <img src="docs/img/live.png" alt="Live timing: latest finish, runs and leaderboard" width="100%">
+  </picture>
+</p>
 
 ## What it does
 
@@ -35,8 +43,8 @@
 - **Reads the box directly** over USB serial (virtual COM port) or the network (TCP 3601), using the decoder's ASCII protocol. You don't need the vendor software running, or even installed.
 - **Understands Store Mode loops.** The start time stamped at the top-of-hill loop comes off the chip at the finish. OpenRaceResult tags it as `Start`, tags the live read as `Finish`, and **pairs them into runs with elapsed times**.
 - **Shows the hardware's own status**: power, battery, antennas, Active Extension, **loop channel / ID / power / connected**, GPS, temperatures and error flags. It polls every 5 seconds.
-- **Finds boxes for you.** **Scan** probes every serial port (and optionally your LAN) and lists what answers.
-- **Links chips to riders.** Import a CSV, type codes in, or press **Tap chip** and hold the tag to the box.
+- **Finds boxes for you.** **Search** probes every serial port (and optionally your LAN) and lists what answers.
+- **Links chips to riders.** Import a CSV, type codes in, or press **Scan chip** and hold the tag to the box.
 - **Never loses a passing.** Everything goes into SQLite first, then a per-destination **outbox** delivers it in order. If the hill has no signal, it retries until it gets through.
 - **Relays anywhere**: signed JSON **webhooks**, or **URL templates** (`…?bib={bib}&time={elapsed}`) for platforms that take simple calls.
 - **Works with no hardware.** A built-in simulator plays a USB box with a Store Mode loop, so you can build your integration at your desk.
@@ -47,31 +55,33 @@
    - **macOS:** unzip, drag `OpenRaceResult.app` to Applications. The first time, **right-click → Open** (the app isn't notarized yet).
    - **Windows:** unzip and run `OpenRaceResult.exe`. Closing the console window quits the app.
 2. The app opens **http://127.0.0.1:8360** in your browser. That page is the whole UI.
-3. **Settings:** set the event name and date, pick **USB serial** and the box's port (or press **Device → Scan**), then **Save & reconnect**.
+3. **Settings:** set the event name and race day, pick **USB cable** and the box's port (or use **Timing box → Search**), then **Save and reconnect**.
 4. **Riders:** import your start list and assign chips.
-5. **Relay:** add the endpoint that should receive results and press **Test**.
+5. **Result sharing:** add the endpoint that should receive results and press **Send test**.
 
-> No box handy? In **Settings** choose **Simulator** and press **Connect**. A rider finishes every few seconds.
+> No box handy? In **Settings** choose **Simulator**, save, and press **Connect**. A rider finishes every few seconds.
 
 ## Screens
 
-| Device | Riders |
+| Timing box | Riders |
 |---|---|
-| <img src="docs/img/device.png" alt="Device status with loop power, antennas and raw console"> | <img src="docs/img/riders.png" alt="Rider list with tap-to-assign chips"> |
+| <img src="docs/img/device.png" alt="Timing box status: power, loop power, antennas and raw data"> | <img src="docs/img/riders.png" alt="Rider list with scan-to-assign chips"> |
 
-| Relay |
+| Result sharing |
 |---|
-| <img src="docs/img/relay.png" alt="Relay destinations with delivery counts and payload reference"> |
+| <img src="docs/img/relay.png" alt="Result sharing destinations with delivery counts"> |
+
+Light by default for reading in the sun at the finish line, with a dark theme for evenings (or follow the system).
 
 ## Course setup (downhill skate example)
 
 | Where | Hardware | Setting | Becomes |
 |---|---|---|---|
-| Top of the hill | Loop box in **Store Mode**, loop ID **1** | Settings → Loop IDs: `1 → Start` | `Start` passing (stored in the chip) |
-| Bottom of the hill | **USB timing box** → laptop | Settings → Box point: `Finish` | `Finish` passing (live read) |
-| Laptop | OpenRaceResult | Run starts at `Start`, ends at `Finish`, max 600 s | **Run** with elapsed time |
+| Top of the hill | Loop box in **Store Mode**, loop ID **1** | Settings → Loops: `ID 1 → Start` | `Start` passing (stored in the chip) |
+| Bottom of the hill | **USB timing box** → laptop | Settings → Reads at this timing box: `Finish` | `Finish` passing (live read) |
+| Laptop | OpenRaceResult | Runs start at `Start`, end at `Finish`, between 5 s and 600 s | **Run** with elapsed time |
 
-Both boxes must share a time base (GPS or the Active system's time sync), because the start time comes from the loop's clock and the finish from the USB box's.
+Runs are paired in the order the box receives them, so each stored start stays with its own finish even when riders overlap on the course. Both boxes must share a time base (GPS or the Active system's time sync), because the start time comes from the loop's clock and the finish from the USB box's.
 
 ## Sending results: how it works
 
@@ -114,7 +124,7 @@ web/                    SvelteKit 3 UI (static build, embedded with go:embed)
 ```
 
 - **Go**, cross-compiled with no cgo: `modernc.org/sqlite`, `go.bug.st/serial`, `coder/websocket`.
-- **SvelteKit** single-page app, served from inside the binary. Fonts are bundled, so it works fully offline.
+- **SvelteKit** single-page app, served from inside the binary. IBM Plex is bundled, so it works fully offline.
 - Data lives in your user config folder (`%AppData%\OpenRaceResult` / `~/Library/Application Support/OpenRaceResult`): `openraceresult.db`, plus `raw.log`, which holds every line the box sent, for audits and debugging.
 
 Protocol details and what still needs checking on real hardware: **[docs/PROTOCOL.md](docs/PROTOCOL.md)**.

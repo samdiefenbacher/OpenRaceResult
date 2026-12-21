@@ -2,6 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { api, type Found, type Settings } from '#lib/api.ts';
 	import { live } from '#lib/live.svelte.ts';
+	import Icon from '#lib/Icon.svelte';
 
 	let settings = $state<Settings | null>(null);
 	let found = $state<Found[] | null>(null);
@@ -17,14 +18,37 @@
 	});
 
 	const d = $derived(live.status?.device);
-	const yes = (b?: boolean) => (b === undefined ? '—' : b ? 'yes' : 'no');
+	const connected = $derived(live.status?.state === 'connected');
+
+	type Item = { label: string; value: string; tone?: 'ok' | 'bad' | 'warn' };
+	const yesNo = (b: boolean | undefined, goodWhen = true): Item['tone'] => (b === undefined ? undefined : b === goodWhen ? 'ok' : 'bad');
+	const show = (b?: boolean) => (b === undefined ? '–' : b ? 'Yes' : 'No');
+
+	const power = $derived<Item[]>([
+		{ label: 'Power', value: show(d?.has_power), tone: yesNo(d?.has_power) },
+		{ label: 'Battery', value: d ? `${d.battery_charge}%` : '–', tone: d ? (d.battery_charge < 20 ? 'bad' : d.battery_charge < 40 ? 'warn' : 'ok') : undefined },
+		{ label: 'External power', value: d?.external_12v ? `${d.external_12v.toFixed(2)} V` : '–' },
+		{ label: 'Reader healthy', value: show(d?.reader_healthy), tone: yesNo(d?.reader_healthy) },
+		{ label: 'Timing mode', value: d ? (d.operation_mode ? 'Operation' : 'Test') : '–', tone: d ? (d.operation_mode ? 'ok' : 'warn') : undefined },
+		{ label: 'Standby', value: show(d?.in_standby), tone: yesNo(d?.in_standby, false) },
+		{ label: 'Temperature', value: d?.board_temp != null ? `${d.board_temp} °C` : '–' },
+		{ label: 'File number', value: d ? String(d.file_number) : '–' }
+	]);
+	const loop = $derived<Item[]>([
+		{ label: 'Loop connected', value: show(d?.loop_connected), tone: yesNo(d?.loop_connected) },
+		{ label: 'Loop channel', value: d?.loop_channel || '–' },
+		{ label: 'Loop ID', value: d?.loop_id || '–' },
+		{ label: 'Loop under power', value: show(d?.loop_under_power), tone: yesNo(d?.loop_under_power, false) },
+		{ label: 'GPS fix', value: show(d?.gps_fix), tone: d ? (d.gps_fix ? 'ok' : 'warn') : undefined },
+		{ label: 'Clock source', value: d?.time_source || '–' }
+	]);
+	const loopPower = $derived(d?.loop_power && !isNaN(+d.loop_power) ? Math.min(100, +d.loop_power) : null);
 
 	async function detect() {
 		scanning = true;
 		found = null;
 		try {
-			const r = await api.post<{ found: Found[] }>('/api/detect', { lan });
-			found = r.found;
+			found = (await api.post<{ found: Found[] }>('/api/detect', { lan })).found;
 		} finally {
 			scanning = false;
 		}
@@ -56,150 +80,159 @@
 	});
 </script>
 
-<div class="rail"><span class="idx">02</span><span>Device</span><span class="meta">{live.status?.firmware ? 'fw ' + live.status.firmware : ''}</span></div>
-
-<header class="page-head">
-	<h1>Timing <em>box</em></h1>
-	<p>Connect to an Active USB Timing Box or decoder over USB serial or the network. Status is polled every 5 seconds and doubles as the keep-alive.</p>
-</header>
-
-<div class="ruled overview">
-	<div><span class="label">Link</span><b>{live.status?.state ?? '—'}</b><span class="fine">{live.status?.detail ?? ''}</span></div>
-	<div><span class="label">Source</span><b class="mono sm">{live.status?.source || '—'}</b><span class="fine">{live.status?.error ?? ''}</span></div>
-	<div><span class="label">Protocol · mode</span><b class="mono sm">{live.status?.protocol ?? '—'} · {live.status?.mode ?? '—'}</b><span class="fine">firmware {live.status?.firmware ?? '—'}</span></div>
-	<div><span class="label">Device clock</span><b class="mono sm">{live.status?.device_time || '—'}</b><span class="fine">{d?.time_source ? 'source ' + d.time_source : ''}</span></div>
-</div>
-
-{#if d?.errors?.length}
-	<div class="alert err" style="margin-top:12px"><b>Device errors:</b> {d.errors.join(' · ')} (flags {d.error_flags})</div>
-{/if}
-
-<div class="cols">
-	<section class="panel">
-		<div class="ph"><span><b>Power & reader</b></span><span>{live.status?.status_at ? new Date(live.status.status_at).toLocaleTimeString() : 'no status yet'}</span></div>
-		<dl class="kv pb">
-			<dt class="label">Power</dt><dd>{yes(d?.has_power)}</dd>
-			<dt class="label">Battery</dt><dd class="mono">{d ? d.battery_charge + '%' : '—'}</dd>
-			<dt class="label">External 12V</dt><dd class="mono">{d?.external_12v ? d.external_12v.toFixed(2) + ' V' : '—'}</dd>
-			<dt class="label">Reader healthy</dt><dd>{yes(d?.reader_healthy)}</dd>
-			<dt class="label">Operation mode</dt><dd>{yes(d?.operation_mode)}</dd>
-			<dt class="label">Standby</dt><dd>{yes(d?.in_standby)}</dd>
-			<dt class="label">Board / reader temp</dt><dd class="mono">{d?.board_temp ?? '—'} / {d?.reader_temp ?? '—'} °C</dd>
-			<dt class="label">UHF frequency</dt><dd class="mono">{d?.uhf_frequency || '—'}</dd>
-			<dt class="label">File number</dt><dd class="mono">{d?.file_number ?? '—'}</dd>
-		</dl>
-	</section>
-
-	<section class="panel">
-		<div class="ph"><span><b>Loop & antennas</b></span><span class={['tag', { hot: d?.active_connected }]}>{d?.active_connected ? 'active ext connected' : 'no active ext'}</span></div>
-		<div class="pb grid">
-			<div>
-				<span class="label">Antennas</span>
-				<div class="ants">
-					{#each d?.antennas ?? [] as on, i}
-						<span class={['ant', { on }]} title="Antenna {i + 1}: {on ? 'connected' : 'not connected'}">{i + 1}</span>
-					{:else}
-						<span class="fine">no antenna data (USB boxes have none)</span>
-					{/each}
-				</div>
-			</div>
-			<dl class="kv">
-				<dt class="label">Loop channel</dt><dd class="mono">{d?.loop_channel || '—'}</dd>
-				<dt class="label">Loop ID</dt><dd class="mono">{d?.loop_id || '—'}</dd>
-				<dt class="label">Loop power</dt>
-				<dd class="mono">
-					{d?.loop_power || '—'}
-					{#if d?.loop_power && !isNaN(+d.loop_power)}<span class="meter"><i style="width:{Math.min(100, +d.loop_power)}%"></i></span>{/if}
-				</dd>
-				<dt class="label">Loop connected</dt><dd>{yes(d?.loop_connected)}</dd>
-				<dt class="label">Loop under power</dt><dd>{yes(d?.loop_under_power)}</dd>
-				<dt class="label">GPS fix</dt><dd>{yes(d?.gps_fix)} {#if d?.latitude}<span class="fine">{d.latitude}, {d.longitude}</span>{/if}</dd>
-			</dl>
-			{#if live.status?.active_status?.length}
-				<p class="fine">GETACTIVESTATUS: {live.status.active_status.join(';')}</p>
-			{/if}
-			{#if d?.fields?.length}
-				<details><summary class="fine">Raw GETSTATUS fields ({d.fields.length})</summary><p class="fine raw">{d.fields.map((f: string, i: number) => `${i}=${f}`).join('  ')}</p></details>
-			{/if}
+<div class="page">
+	<div class="page-head">
+		<div>
+			<h1>Timing box</h1>
+			<p>Status is read from the box every 5 seconds while connected.</p>
 		</div>
-	</section>
-</div>
-
-<section class="panel" style="margin-top:16px">
-	<div class="ph">
-		<span><b>Detect devices</b></span>
-		<span class="end">
-			<label class="check"><input type="checkbox" bind:checked={lan} /> also scan network (port 3601)</label>
-			<button class="btn btn-secondary btn-sm" onclick={detect} disabled={scanning}>{scanning ? 'Scanning…' : 'Scan'}</button>
-		</span>
 	</div>
-	{#if found === null && !scanning}
-		<p class="empty">Probes every serial port (and optionally your local network) with PING / GETSTATUS and lists what answers. The port in use is skipped.</p>
-	{:else if scanning}
-		<p class="empty">Scanning<span class="caret"></span></p>
-	{:else if found && found.length === 0}
-		<p class="empty">Nothing found. Check the USB cable and that no other app (e.g. the vendor software) has the port open.</p>
-	{:else if found}
-		<div class="tbl-wrap">
-			<table>
-				<thead><tr><th>Source</th><th>Address</th><th>Speaks protocol</th><th>Firmware</th><th>Replies</th><th></th></tr></thead>
-				<tbody>
-					{#each found as f}
-						<tr>
-							<td class="mono">{f.source}</td>
-							<td class="mono strong">{f.address}</td>
-							<td>{#if f.speaks_protocol}<span class="tag hot">yes</span>{:else}<span class="tag">no reply</span>{/if}</td>
-							<td class="mono">{f.firmware ?? ''}</td>
-							<td class="mono muted ell">{f.lines.slice(0, 3).join(' | ')}</td>
-							<td><button class="btn btn-primary btn-sm" onclick={() => use(f)}>Use</button></td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
+
+	<section class="card summary">
+		<div>
+			<span class="muted small">Connection</span>
+			<p class="strong">{connected ? 'Connected' : live.status?.state === 'connecting' ? 'Connecting' : live.status?.state === 'error' ? 'Connection problem' : 'Not connected'}</p>
+			<span class="muted small">{live.status?.error || live.status?.detail || 'Press Connect to start reading.'}</span>
 		</div>
+		<div><span class="muted small">Port</span><p class="strong">{live.status?.source || '–'}</p></div>
+		<div><span class="muted small">Firmware</span><p class="strong">{live.status?.firmware || '–'}</p><span class="muted small">{live.status?.protocol ? 'Protocol ' + live.status.protocol : ''}</span></div>
+		<div><span class="muted small">Box clock</span><p class="strong mono">{live.status?.device_time || '–'}</p></div>
+	</section>
+
+	{#if d?.errors?.length}
+		<div class="notice bad gap">The box reports: {d.errors.join(', ')}.</div>
 	{/if}
-</section>
 
-<section class="panel" style="margin-top:16px">
-	<div class="ph">
-		<span><b>Raw console</b> · also saved to raw.log in the data folder</span>
-		<span class="end"><label class="check"><input type="checkbox" bind:checked={follow} /> follow</label></span>
+	<div class="cols">
+		<section class="card">
+			<div class="card-head"><h2>Power and reader</h2><span class="sub">{live.status?.status_at ? 'Updated ' + new Date(live.status.status_at).toLocaleTimeString() : 'No status yet'}</span></div>
+			<dl class="facts">
+				{#each power as it}
+					<div><dt>{it.label}</dt><dd>{#if it.tone}<span class="dot {it.tone}"></span>{/if}{it.value}</dd></div>
+				{/each}
+			</dl>
+		</section>
+
+		<section class="card">
+			<div class="card-head">
+				<h2>Loop and antennas</h2>
+				<span class={['badge', d?.active_connected ? 'ok' : '']}>{d?.active_connected ? 'Loop extension connected' : 'No loop extension'}</span>
+			</div>
+			<div class="card-body loop-power">
+				<div class="row"><span class="small muted grow">Loop power</span><span class="strong">{loopPower ?? '–'}{loopPower != null ? '%' : ''}</span></div>
+				<div class="meter"><i style:width="{loopPower ?? 0}%"></i></div>
+			</div>
+			<dl class="facts">
+				{#each loop as it}
+					<div><dt>{it.label}</dt><dd>{#if it.tone}<span class="dot {it.tone}"></span>{/if}{it.value}</dd></div>
+				{/each}
+				<div class="wide">
+					<dt>Antennas</dt>
+					<dd class="ants">
+						{#each d?.antennas ?? [] as on, i}
+							<span class={['ant', { on }]} title="Antenna {i + 1} {on ? 'connected' : 'not connected'}">{i + 1}</span>
+						{:else}<span class="faint">Not reported</span>{/each}
+					</dd>
+				</div>
+			</dl>
+			{#if d?.fields?.length || live.status?.active_status?.length}
+				<details class="card-foot">
+					<summary class="small muted">Raw status values</summary>
+					<p class="mono small raw">{d?.fields?.map((f, i) => `${i}=${f}`).join('  ')}</p>
+					{#if live.status?.active_status?.length}<p class="mono small raw">GETACTIVESTATUS {live.status.active_status.join(';')}</p>{/if}
+				</details>
+			{/if}
+		</section>
 	</div>
-	<div class="console" bind:this={consoleEl}>
-		{#each live.raw as l}
-			<div class="ln {l.dir}"><span class="t">{new Date(l.at).toLocaleTimeString([], { hour12: false })}</span><span class="d">{l.dir === 'rx' ? '←' : '→'}</span><span>{l.line}</span></div>
-		{:else}
-			<p class="fine" style="padding:12px">No traffic yet.</p>
-		{/each}
-	</div>
-	<form class="cmd" onsubmit={send}>
-		<span class="accent mono">›</span>
-		<input class="inp mono" bind:value={cmd} placeholder="Send a command, e.g. GETSTATUS, GETTIME, PASSINGS" />
-		<button class="btn btn-secondary btn-sm" type="submit">Send</button>
-	</form>
-	{#if cmdErr}<p class="fine" style="padding:0 12px 10px;color:var(--err)">{cmdErr}</p>{/if}
-</section>
+
+	<section class="card gap-top">
+		<div class="card-head">
+			<div><h2>Find timing boxes</h2><p class="sub">Checks every USB serial port for a box that answers. The port already in use is skipped.</p></div>
+			<div class="row">
+				<label class="check small"><input type="checkbox" bind:checked={lan} /> Also search the local network</label>
+				<button class="btn btn-default" onclick={detect} disabled={scanning}><Icon name="scan" />{scanning ? 'Searching…' : 'Search'}</button>
+			</div>
+		</div>
+		{#if found && found.length === 0}
+			<p class="empty"><b>No boxes found</b>Check the USB cable, and close any other timing software that might have the port open.</p>
+		{:else if found}
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Address</th><th>Type</th><th>Status</th><th>Firmware</th><th>First reply</th><th></th></tr></thead>
+					<tbody>
+						{#each found as f}
+							<tr>
+								<td class="strong mono">{f.address}</td>
+								<td>{f.source === 'serial' ? 'USB serial' : 'Network'}</td>
+								<td>{#if f.speaks_protocol}<span class="badge ok">Timing box</span>{:else}<span class="badge">No answer</span>{/if}</td>
+								<td>{f.firmware ?? ''}</td>
+								<td class="mono muted first">{f.lines[0] ?? ''}</td>
+								<td class="actions"><button class="btn btn-primary btn-sm" onclick={() => use(f)}>Connect</button></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+	</section>
+
+	<section class="card gap-top">
+		<div class="card-head">
+			<div><h2>Raw data</h2><p class="sub">Every line to and from the box. Also saved to raw.log in the data folder.</p></div>
+			<label class="check small"><input type="checkbox" bind:checked={follow} /> Scroll with new lines</label>
+		</div>
+		<div class="console" bind:this={consoleEl}>
+			{#each live.raw as l}
+				<div class={['ln', l.dir]}><span class="t">{new Date(l.at).toLocaleTimeString([], { hour12: false })}</span><span class="d">{l.dir === 'rx' ? 'in' : 'out'}</span><span>{l.line}</span></div>
+			{:else}
+				<p class="faint pad">Nothing received yet.</p>
+			{/each}
+		</div>
+		<form class="cmd card-foot" onsubmit={send}>
+			<input class="input mono" bind:value={cmd} placeholder="Send a command to the box, for example GETSTATUS" />
+			<button class="btn btn-default" type="submit"><Icon name="send" />Send</button>
+		</form>
+		{#if cmdErr}<p class="small pad" style="color:var(--bad)">{cmdErr}</p>{/if}
+	</section>
+</div>
 
 <style>
-	.overview { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-	.overview > div { padding: 12px 14px; display: grid; gap: 6px; align-content: start; }
-	.overview b { font: 600 18px/1.1 var(--f-sans); color: var(--tx); text-transform: capitalize; }
-	.overview b.sm { font: 400 13px/1.3 var(--f-mono); text-transform: none; overflow-wrap: anywhere; }
-	.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-	.kv { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 9px 12px; margin: 0; font-size: 13px; align-items: center; }
-	.kv dd { margin: 0; color: var(--tx); display: flex; align-items: center; gap: 10px; }
-	.ants { display: flex; gap: 4px; margin-top: 8px; }
-	.ant { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line-2); font: 400 11px/1 var(--f-mono); color: var(--t4); }
-	.ant.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-	.meter { width: 90px; height: 6px; background: var(--s3); display: inline-block; }
-	.meter i { display: block; height: 100%; background: var(--accent); }
-	.raw { overflow-wrap: anywhere; margin-top: 6px; }
+	.summary { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; margin-bottom: 16px; }
+	.summary > div { padding: 16px 18px; border-right: 1px solid var(--line); display: grid; gap: 2px; align-content: start; min-width: 0; }
+	.summary > div:last-child { border-right: 0; }
+	.summary p { font-size: 15px; overflow-wrap: anywhere; }
+	.gap { margin-bottom: 16px; }
+	.gap-top { margin-top: 16px; }
+	.cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+	.facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.facts > div { padding: 11px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 2px; }
+	.facts > div:nth-child(odd):not(.wide) { border-right: 1px solid var(--line); }
+	.facts .wide { grid-column: 1 / -1; border-bottom: 0; }
+	.facts dt { font-size: 12.5px; color: var(--ink-3); }
+	.facts dd { margin: 0; color: var(--ink); font-weight: 500; display: flex; align-items: center; gap: 7px; }
+	.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+	.dot.ok { background: var(--ok); }
+	.dot.warn { background: var(--warn); }
+	.dot.bad { background: var(--bad); }
+	.loop-power { display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
+	.meter { height: 8px; border-radius: 4px; background: var(--hover); overflow: hidden; }
+	.meter i { display: block; height: 100%; background: var(--brand); border-radius: 4px; transition: width 400ms ease; }
+	.ants { gap: 4px; flex-wrap: wrap; }
+	.ant { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--hover); color: var(--ink-4); font-size: 12px; font-weight: 500; }
+	.ant.on { background: var(--ok-soft); color: var(--ok); }
+	.raw { overflow-wrap: anywhere; margin-top: 8px; color: var(--ink-3); }
 	summary { cursor: pointer; }
-	.ell { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
-	.console { height: 300px; overflow-y: auto; background: var(--bg); padding: 8px 0; font: 400 12px/1.6 var(--f-mono); }
-	.ln { display: grid; grid-template-columns: 74px 16px 1fr; gap: 6px; padding: 0 12px; color: var(--t2); white-space: pre-wrap; overflow-wrap: anywhere; }
-	.ln.tx { color: var(--accent); }
-	.ln .t { color: var(--t4); }
-	.cmd { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
-	@media (max-width: 900px) { .overview { grid-template-columns: 1fr 1fr; } .cols { grid-template-columns: minmax(0, 1fr); } .kv { grid-template-columns: 130px 1fr; } }
+	.first { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+	.console { height: 280px; overflow-y: auto; padding: 8px 0; background: var(--sunken); font: 400 12.5px/1.65 var(--mono); }
+	.ln { display: grid; grid-template-columns: 72px 34px 1fr; gap: 8px; padding: 0 16px; color: var(--ink-2); overflow-wrap: anywhere; }
+	.ln.tx { color: var(--brand-ink); }
+	.ln .t, .ln .d { color: var(--ink-4); }
+	.pad { padding: 10px 16px; }
+	.cmd { display: flex; gap: 8px; }
+	@media (max-width: 960px) {
+		.cols { grid-template-columns: minmax(0, 1fr); }
+		.summary { grid-template-columns: 1fr 1fr; }
+		.summary > div:nth-child(2) { border-right: 0; }
+		.summary > div:nth-child(-n + 2) { border-bottom: 1px solid var(--line); }
+	}
 </style>

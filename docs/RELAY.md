@@ -67,7 +67,7 @@ Close the laptop, lose signal for an hour, quit the app: everything still queued
 
 - `type` is `"test"` for the Relay page's **Test** button.
 - `participant` and `bib` are `null`/`""` for chips not linked to a rider. Tick **Only send chips assigned to a rider** to skip them.
-- `run` is present on finish passings that complete a start→finish run.
+- `run` is present on the passing that completes a start→finish run. That's normally the finish, or the start when its stored read reaches the box just after the finish read.
 
 ### Headers
 

@@ -539,6 +539,7 @@ func (s *Server) saveDestination(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	_ = s.a.Store.RetryNow(r.Context(), d.ID)
 	_ = s.a.Relay.Reload()
 	writeJSON(w, 200, d)
 }

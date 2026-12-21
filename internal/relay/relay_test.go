@@ -172,3 +172,49 @@ func boolStr(b bool) string {
 	}
 	return "false"
 }
+
+func TestRunsIgnoreImpossiblePairings(t *testing.T) {
+	st, ctx := setup(t)
+	set, _ := st.Settings(ctx)
+	base := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	add := func(no int, loop bool, at time.Duration) {
+		p := &protocol.Passing{PassingNo: no, Transponder: "ZCMBG52", Time: base.Add(at).Format("15:04:05.000"), LoopOnly: loop, LoopID: 1, BoxID: "B"}
+		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(1, true, 0)                    // start
+	add(2, false, 20*time.Millisecond) // stray read right after the start: not a run
+	add(3, false, 41*time.Second)      // real finish
+	runs, err := st.Runs(ctx, set)
+	if err != nil || len(runs) != 1 || runs[0].ElapsedMS != 41000 {
+		t.Fatalf("runs = %+v, err %v", runs, err)
+	}
+}
+
+func TestRunsPairByArrivalWhenRidersOverlap(t *testing.T) {
+	st, ctx := setup(t)
+	set, _ := st.Settings(ctx)
+	base := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	n := 0
+	add := func(chip string, loop bool, at time.Duration) {
+		n++
+		p := &protocol.Passing{PassingNo: n, Transponder: chip, Time: base.Add(at).Format("15:04:05.000"), LoopOnly: loop, LoopID: 1, BoxID: "B"}
+		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Run 1 of chip A ends at 0:45. Its second run started at 0:40 (top of the
+	// hill) but that stored start only reaches the box with run 2's finish.
+	add("A", true, 0)
+	add("A", false, 45*time.Second)
+	add("A", false, 90*time.Second) // run 2 finish arrives first...
+	add("A", true, 40*time.Second)  // ...then its stored start
+	runs, err := st.Runs(ctx, set)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("runs = %+v, err %v", runs, err)
+	}
+	if runs[0].ElapsedMS != 50000 || runs[1].ElapsedMS != 45000 || runs[0].RunNo != 2 {
+		t.Fatalf("wrong pairing: %+v", runs)
+	}
+}

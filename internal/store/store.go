@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -104,8 +105,8 @@ func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // Settings is the app configuration edited from the web UI.
 type Settings struct {
-	EventName   string `json:"event_name"`
-	EventDate   string `json:"event_date"`   // yyyy-MM-dd; anchors decoder dates without GPS
+	EventName string `json:"event_name"`
+	EventDate string `json:"event_date"` // yyyy-MM-dd; anchors decoder dates without GPS
 	// TimingPoint names live reads at the box this app is plugged into
 	// (e.g. the USB box at the bottom of the hill = "Finish").
 	TimingPoint string `json:"timing_point"`
@@ -119,7 +120,8 @@ type Settings struct {
 	StartPoint    string `json:"start_point"`
 	FinishPoint   string `json:"finish_point"`
 	MaxRunSeconds int    `json:"max_run_seconds"`
-	Timezone    string `json:"timezone"`     // IANA name; empty = local
+	MinRunSeconds int    `json:"min_run_seconds"` // shorter runs are impossible reads and are ignored
+	Timezone      string `json:"timezone"`        // IANA name; empty = local
 
 	SourceType string `json:"source_type"` // serial | tcp | simulator
 	SerialPort string `json:"serial_port"`
@@ -156,18 +158,19 @@ func (set Settings) PointFor(p *protocol.Passing) string {
 
 func DefaultSettings() Settings {
 	return Settings{
-		EventName:   "My Race",
-		EventDate:   time.Now().Format("2006-01-02"),
+		EventName:     "My Race",
+		EventDate:     time.Now().Format("2006-01-02"),
 		TimingPoint:   "Finish",
 		LoopPoints:    []LoopPoint{{LoopID: 1, Name: "Start"}},
 		LoopDefault:   "Start",
 		StartPoint:    "Start",
 		FinishPoint:   "Finish",
 		MaxRunSeconds: 600,
-		SourceType:  "serial",
-		BaudRate:    115200,
-		TCPAddress:  "192.168.1.100:3601",
-		Mode:        "decoder",
+		MinRunSeconds: 5,
+		SourceType:    "serial",
+		BaudRate:      115200,
+		TCPAddress:    "192.168.1.100:3601",
+		Mode:          "decoder",
 	}
 }
 
@@ -474,12 +477,16 @@ type Run struct {
 	RunNo       int          `json:"run_no"` // 1-based run count for this transponder
 }
 
-// Runs pairs every finish with the latest unused start of the same
-// transponder no more than max earlier. Newest runs come first.
+// Runs pairs starts and finishes of the same chip into runs. Passings are
+// walked in arrival order: with a Store Mode loop the start is read out of the
+// tag at the box right next to its own finish read, so arrival order keeps
+// each start with its own finish even when riders overlap. The start may
+// arrive just before or just after its finish. Pairings shorter than
+// MinRunSeconds or longer than MaxRunSeconds are rejected. Newest runs first.
 func (s *Store) Runs(ctx context.Context, set Settings) ([]Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+passingCols+` FROM passings p
 		LEFT JOIN participants pa ON pa.transponder = p.transponder
-		WHERE p.timing_point IN (?, ?) ORDER BY p.timestamp, p.id`, set.StartPoint, set.FinishPoint)
+		WHERE p.timing_point IN (?, ?) ORDER BY p.id`, set.StartPoint, set.FinishPoint)
 	if err != nil {
 		return nil, err
 	}
@@ -488,48 +495,68 @@ func (s *Store) Runs(ctx context.Context, set Settings) ([]Run, error) {
 	if max <= 0 {
 		max = 10 * time.Minute
 	}
-	open := map[string]Passing{}
+	min := time.Duration(set.MinRunSeconds) * time.Second
+	valid := func(st, fin Passing) bool {
+		el := fin.Timestamp.Sub(st.Timestamp)
+		return el > 0 && el >= min && el <= max
+	}
+	openStart := map[string]Passing{}  // start waiting for its finish
+	openFinish := map[string]Passing{} // finish whose start may still arrive
 	count := map[string]int{}
 	var runs []Run
+	pair := func(st, fin Passing) {
+		delete(openStart, fin.Transponder)
+		delete(openFinish, fin.Transponder)
+		count[fin.Transponder]++
+		runs = append(runs, Run{Transponder: fin.Transponder, Participant: fin.Participant, StartID: st.ID, FinishID: fin.ID,
+			Start: st.Timestamp, Finish: fin.Timestamp, ElapsedMS: fin.Timestamp.Sub(st.Timestamp).Milliseconds(),
+			RunNo: count[fin.Transponder]})
+	}
 	for rows.Next() {
 		p, err := scanPassing(rows)
 		if err != nil {
 			return nil, err
 		}
 		if p.TimingPoint == set.StartPoint {
-			open[p.Transponder] = p // a newer start replaces an abandoned one
+			if fin, ok := openFinish[p.Transponder]; ok && valid(p, fin) {
+				pair(p, fin) // start read out just after its finish
+				continue
+			}
+			openStart[p.Transponder] = p // a newer start replaces an abandoned one
+			delete(openFinish, p.Transponder)
 			continue
 		}
-		st, ok := open[p.Transponder]
-		if !ok {
+		if st, ok := openStart[p.Transponder]; ok && valid(st, p) {
+			pair(st, p)
 			continue
 		}
-		el := p.Timestamp.Sub(st.Timestamp)
-		if el <= 0 || el > max {
-			continue
-		}
-		delete(open, p.Transponder)
-		count[p.Transponder]++
-		runs = append(runs, Run{Transponder: p.Transponder, Participant: p.Participant, StartID: st.ID, FinishID: p.ID,
-			Start: st.Timestamp, Finish: p.Timestamp, ElapsedMS: el.Milliseconds(), RunNo: count[p.Transponder]})
+		openFinish[p.Transponder] = p
 	}
-	for i, j := 0, len(runs)-1; i < j; i, j = i+1, j-1 {
-		runs[i], runs[j] = runs[j], runs[i]
-	}
+	sort.SliceStable(runs, func(i, j int) bool {
+		return max64(runs[i].StartID, runs[i].FinishID) > max64(runs[j].StartID, runs[j].FinishID)
+	})
 	if runs == nil {
 		runs = []Run{}
 	}
 	return runs, rows.Err()
 }
 
-// RunFor returns the run that a finish passing completes, if any.
-func (s *Store) RunFor(ctx context.Context, set Settings, finishID int64) (*Run, error) {
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// RunFor returns the run that a passing completes (as its finish or as a
+// late-arriving start), if any.
+func (s *Store) RunFor(ctx context.Context, set Settings, passingID int64) (*Run, error) {
 	runs, err := s.Runs(ctx, set)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range runs {
-		if r.FinishID == finishID {
+		if r.FinishID == passingID || r.StartID == passingID {
 			return &r, nil
 		}
 	}
@@ -716,6 +743,13 @@ func (s *Store) Attempts(ctx context.Context, destID, passingID int64) (int, err
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT attempts FROM deliveries WHERE destination_id=? AND passing_id=?`, destID, passingID).Scan(&n)
 	return n, err
+}
+
+// RetryNow clears the backoff on a destination's waiting deliveries, so an
+// edited destination (e.g. a fixed URL) is tried straight away.
+func (s *Store) RetryNow(ctx context.Context, destID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE deliveries SET next_attempt_at=? WHERE destination_id=? AND status='pending'`, now(), destID)
+	return err
 }
 
 // RetryFailed puts a destination's failed deliveries back in the queue now.

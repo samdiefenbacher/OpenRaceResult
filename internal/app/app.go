@@ -172,7 +172,7 @@ func (a *App) Record(source string, p *protocol.Passing, raw string) error {
 	a.Relay.Notify()
 	if sp, err := a.Store.GetPassing(ctx, id); err == nil {
 		out := map[string]any{"passing": sp}
-		if point == set.FinishPoint {
+		if point == set.FinishPoint || point == set.StartPoint {
 			if run, _ := a.Store.RunFor(ctx, set, id); run != nil {
 				out["run"] = run
 			}

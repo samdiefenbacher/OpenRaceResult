@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,7 +70,8 @@ type PassingRecord struct {
 	IsActive    bool               `json:"is_active"`
 	Battery     float64            `json:"battery,omitempty"`
 	Source      string             `json:"source"`
-	// Run is set on finish passings that close a start->finish run.
+	// Run is set on the passing that completes a start->finish run (normally
+	// the finish; the start when its stored read arrives after the finish).
 	Run *store.Run `json:"run,omitempty"`
 }
 
@@ -270,7 +272,7 @@ func (m *Manager) Send(ctx context.Context, d store.Destination, set store.Setti
 }
 
 func (m *Manager) runFor(ctx context.Context, set store.Settings, p store.Passing) *store.Run {
-	if p.TimingPoint != set.FinishPoint || p.ID == 0 {
+	if (p.TimingPoint != set.FinishPoint && p.TimingPoint != set.StartPoint) || p.ID == 0 {
 		return nil
 	}
 	run, _ := m.store.RunFor(ctx, set, p.ID)
@@ -402,6 +404,17 @@ func (m *Manager) sendTemplate(ctx context.Context, d store.Destination, set sto
 	return m.do(req)
 }
 
+var reTags = regexp.MustCompile(`(?s)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>`)
+
+// summarize turns a response body (often an HTML error page) into one short line.
+func summarize(body []byte) string {
+	text := strings.Join(strings.Fields(reTags.ReplaceAllString(string(body), " ")), " ")
+	if len(text) > 160 {
+		text = text[:157] + "..."
+	}
+	return text
+}
+
 func (m *Manager) do(req *http.Request) error {
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -412,7 +425,10 @@ func (m *Manager) do(req *http.Request) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	msg := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+	msg := fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	if text := summarize(snippet); text != "" {
+		msg += ": " + text
+	}
 	// 4xx means the remote rejected the request itself; retrying will not help
 	// (except timeouts and rate limits). Those wait for a manual retry.
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429 {

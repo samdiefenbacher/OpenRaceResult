@@ -111,6 +111,7 @@ export type Settings = {
 	start_point: string;
 	finish_point: string;
 	max_run_seconds: number;
+	min_run_seconds: number;
 	timezone: string;
 	source_type: 'serial' | 'tcp' | 'simulator';
 	serial_port: string;

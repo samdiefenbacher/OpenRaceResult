@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	pingEvery   = 5 * time.Second // GETSTATUS doubles as the keepalive
+	pingEvery   = 5 * time.Second  // GETSTATUS doubles as the keepalive
 	idleTimeout = 35 * time.Second // no bytes at all for this long = dead link (decoder mode)
 	retryDelay  = 3 * time.Second
 )
@@ -131,7 +131,9 @@ func (r *Reader) Stop() {
 	cancel()
 	r.closeConn()
 	<-done
-	r.setStatus(func(s *Status) { *s = Status{State: "stopped", Since: time.Now(), Lines: s.Lines, Passings: s.Passings} })
+	r.setStatus(func(s *Status) {
+		*s = Status{State: "stopped", Since: time.Now(), Lines: s.Lines, Passings: s.Passings}
+	})
 }
 
 func (r *Reader) closeConn() {
