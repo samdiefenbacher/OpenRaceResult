@@ -47,7 +47,7 @@ func race(t *testing.T, ctx context.Context, st *store.Store) {
 		if i == 1 {
 			ts = base.Add(47312 * time.Millisecond)
 		}
-		id, ok, err := st.InsertPassing(ctx, "test", p, ts, set.PointFor(p), "")
+		id, ok, err := st.InsertPassing(ctx, "test", p, ts, set.PointFor(p), "", "")
 		if err != nil || !ok {
 			t.Fatalf("insert: %v %v", ok, err)
 		}
@@ -179,7 +179,7 @@ func TestRunsIgnoreImpossiblePairings(t *testing.T) {
 	base := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
 	add := func(no int, loop bool, at time.Duration) {
 		p := &protocol.Passing{PassingNo: no, Transponder: "ZCMBG52", Time: base.Add(at).Format("15:04:05.000"), LoopOnly: loop, LoopID: 1, BoxID: "B"}
-		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), ""); err != nil {
+		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -200,7 +200,7 @@ func TestRunsPairByArrivalWhenRidersOverlap(t *testing.T) {
 	add := func(chip string, loop bool, at time.Duration) {
 		n++
 		p := &protocol.Passing{PassingNo: n, Transponder: chip, Time: base.Add(at).Format("15:04:05.000"), LoopOnly: loop, LoopID: 1, BoxID: "B"}
-		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), ""); err != nil {
+		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(at), set.PointFor(p), "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,5 +216,41 @@ func TestRunsPairByArrivalWhenRidersOverlap(t *testing.T) {
 	}
 	if runs[0].ElapsedMS != 50000 || runs[1].ElapsedMS != 45000 || runs[0].RunNo != 2 {
 		t.Fatalf("wrong pairing: %+v", runs)
+	}
+}
+
+func TestFlaggedReadsAreKeptButNotRaced(t *testing.T) {
+	st, ctx := setup(t)
+	set, _ := st.Settings(ctx)
+	_ = st.SaveDestination(ctx, &store.Destination{Name: "x", Kind: "webhook", URL: "http://127.0.0.1:1", Enabled: true})
+	race(t, ctx, st) // stored start + live finish for bib 12
+	base := time.Date(2026, 6, 14, 10, 0, 48, 0, time.UTC)
+	for i, flag := range []string{store.FlagRepeat, store.FlagAssign} {
+		p := &protocol.Passing{PassingNo: 10 + i, Transponder: "KCBKM93", Time: base.Format("15:04:05.000"), BoxID: "B"}
+		if _, _, err := st.InsertPassing(ctx, "test", p, base.Add(time.Duration(i)*time.Second), set.PointFor(p), flag, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, total, err := st.Reads(ctx, store.ReadFilter{})
+	if err != nil || total != 4 || len(all) != 4 || all[0].Flag != store.FlagAssign {
+		t.Fatalf("all reads: total=%d len=%d first=%+v err=%v", total, len(all), all, err)
+	}
+	if _, n, _ := st.Reads(ctx, store.ReadFilter{Kind: "race"}); n != 2 {
+		t.Fatalf("race reads = %d, want 2", n)
+	}
+	if _, n, _ := st.Reads(ctx, store.ReadFilter{Search: "Lovelace", Kind: store.FlagRepeat}); n != 1 {
+		t.Fatalf("search by rider name + repeat = %d, want 1", n)
+	}
+	page, _, _ := st.Reads(ctx, store.ReadFilter{Limit: 3})
+	older, _, _ := st.Reads(ctx, store.ReadFilter{BeforeID: page[len(page)-1].ID})
+	if len(page) != 3 || len(older) != 1 {
+		t.Fatalf("paging: %d then %d", len(page), len(older))
+	}
+	runs, _ := st.Runs(ctx, set)
+	if len(runs) != 1 || runs[0].ElapsedMS != 47312 {
+		t.Fatalf("flagged reads changed runs: %+v", runs)
+	}
+	if n, _ := st.Backfill(ctx, 1); n != 2 {
+		t.Fatalf("backfill queued %d, want only the 2 race passings", n)
 	}
 }

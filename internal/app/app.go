@@ -133,15 +133,25 @@ func (a *App) OnPassing(source string, p *protocol.Passing, raw string) {
 			return
 		}
 		a.Hub.Publish(hub.TypeAssign, map[string]any{"participant": part, "transponder": p.Transponder})
-		return // an assignment read is not a race passing
+		// Keep the read for the record, but it is not a race passing.
+		if err := a.save(source, p, raw, store.FlagAssign); err != nil {
+			a.Log.Error("store assignment read", "err", err)
+		}
+		return
 	}
 	if err := a.Record(source, p, raw); err != nil {
 		a.Log.Error("store passing", "err", err)
 	}
 }
 
-// Record stores a passing and queues it for every destination.
+// Record stores a race passing and queues it for every destination.
 func (a *App) Record(source string, p *protocol.Passing, raw string) error {
+	return a.save(source, p, raw, "")
+}
+
+// save keeps every chip read. Race passings (flag "") are queued for
+// relaying; reads inside the repeat window are kept with the "repeat" flag.
+func (a *App) save(source string, p *protocol.Passing, raw, flag string) error {
 	ctx := a.ctx
 	set, _ := a.Store.Settings(ctx)
 	loc := time.Local
@@ -150,30 +160,40 @@ func (a *App) Record(source string, p *protocol.Passing, raw string) error {
 			loc = l
 		}
 	}
-	eventDate, _ := time.ParseInLocation("2006-01-02", set.EventDate, loc)
-	ts, ok := p.Timestamp(eventDate, loc)
+	ts, ok := p.TimestampAt(time.Now(), loc)
 	if !ok {
 		ts = time.Now()
 	}
 	point := set.PointFor(p)
 
-	if set.DedupeSeconds > 0 {
+	if flag == "" && set.DedupeSeconds > 0 {
 		if seen, _ := a.Store.SeenNear(ctx, p.Transponder, point, ts, time.Duration(set.DedupeSeconds)*time.Second); seen {
-			return nil
+			flag = store.FlagRepeat
 		}
 	}
-	id, inserted, err := a.Store.InsertPassing(ctx, source, p, ts, point, raw)
+	id, inserted, err := a.Store.InsertPassing(ctx, source, p, ts, point, flag, raw)
 	if err != nil || !inserted {
 		return err
 	}
-	if err := a.Store.Enqueue(ctx, id); err != nil {
-		return err
+	if flag == "" {
+		if err := a.Store.Enqueue(ctx, id); err != nil {
+			return err
+		}
+		a.Relay.Notify()
 	}
-	a.Relay.Notify()
 	if sp, err := a.Store.GetPassing(ctx, id); err == nil {
 		out := map[string]any{"passing": sp}
-		if point == set.FinishPoint || point == set.StartPoint {
+		if flag == "" && point != "" {
 			if run, _ := a.Store.RunFor(ctx, set, id); run != nil {
+				// file the finished run under the session that is running
+				if run.SessionID == 0 {
+					if sess, _ := a.Store.RunningSession(ctx); sess != nil {
+						if err := a.Store.FileRun(ctx, run.FinishID, sess.ID); err == nil {
+							run.SessionID = sess.ID
+							a.Hub.Publish(hub.TypeSchedule, nil)
+						}
+					}
+				}
 				out["run"] = run
 			}
 		}

@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS passings (
   time         TEXT NOT NULL DEFAULT '',
   timestamp    TEXT NOT NULL,
   timing_point TEXT NOT NULL DEFAULT '',
+  flag         TEXT NOT NULL DEFAULT '',
   hits         INTEGER NOT NULL DEFAULT 0,
   rssi         REAL NOT NULL DEFAULT 0,
   is_active    INTEGER NOT NULL DEFAULT 0,
@@ -90,9 +91,19 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; SQLite serialises anyway
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + raceSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	// Columns added after the first release; "duplicate column" means done.
+	for _, m := range []string{
+		`ALTER TABLE passings ADD COLUMN flag TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS passings_timestamp ON passings(timestamp)`,
+	} {
+		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -106,7 +117,11 @@ func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 // Settings is the app configuration edited from the web UI.
 type Settings struct {
 	EventName string `json:"event_name"`
-	EventDate string `json:"event_date"` // yyyy-MM-dd; anchors decoder dates without GPS
+	EventDate string `json:"event_date"` // yyyy-MM-dd: first day of the event
+	EventDays int    `json:"event_days"` // number of race days (1 = single day)
+	// Course lists the timing points in course order (first = start, last =
+	// finish). When empty, the older single-loop fields below are used.
+	Course []CoursePoint `json:"course"`
 	// TimingPoint names live reads at the box this app is plugged into
 	// (e.g. the USB box at the bottom of the hill = "Finish").
 	TimingPoint string `json:"timing_point"`
@@ -140,29 +155,17 @@ type LoopPoint struct {
 	Name   string `json:"name"`
 }
 
-// PointFor names the timing point of a passing.
-func (set Settings) PointFor(p *protocol.Passing) string {
-	if !p.FromLoop() {
-		return set.TimingPoint
-	}
-	for _, lp := range set.LoopPoints {
-		if lp.LoopID == p.LoopID && lp.Name != "" {
-			return lp.Name
-		}
-	}
-	if set.LoopDefault != "" {
-		return set.LoopDefault
-	}
-	return fmt.Sprintf("Loop %d", p.LoopID)
-}
-
 func DefaultSettings() Settings {
 	return Settings{
-		EventName:     "My Race",
-		EventDate:     time.Now().Format("2006-01-02"),
+		EventName: "My Race",
+		EventDate: time.Now().Format("2006-01-02"),
+		EventDays: 1,
+		Course: []CoursePoint{
+			{Name: "Start", Role: RoleStart, Source: SourceLoop, LoopID: 1},
+			{Name: "Finish", Role: RoleFinish, Source: SourceBox},
+		},
 		TimingPoint:   "Finish",
 		LoopPoints:    []LoopPoint{{LoopID: 1, Name: "Start"}},
-		LoopDefault:   "Start",
 		StartPoint:    "Start",
 		FinishPoint:   "Finish",
 		MaxRunSeconds: 600,
@@ -188,6 +191,12 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 }
 
 func (s *Store) SaveSettings(ctx context.Context, set Settings) error {
+	if err := set.NormalizeCourse(); err != nil {
+		return err
+	}
+	if set.EventDays < 1 {
+		set.EventDays = 1
+	}
 	b, _ := json.Marshal(set)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('app',?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(b))
@@ -353,11 +362,15 @@ func friendly(err error) error {
 
 // Passing is a stored detection plus the participant it resolved to.
 type Passing struct {
-	ID          int64             `json:"id"`
-	Source      string            `json:"source"`
-	Transponder string            `json:"transponder"`
-	Timestamp   time.Time         `json:"timestamp"`
-	TimingPoint string            `json:"timing_point"`
+	ID          int64     `json:"id"`
+	Source      string    `json:"source"`
+	Transponder string    `json:"transponder"`
+	Timestamp   time.Time `json:"timestamp"`
+	TimingPoint string    `json:"timing_point"`
+	// Flag marks reads kept only for the record: "repeat" (inside the repeat
+	// window) or "assign" (used to link a chip to a rider). Flagged reads are
+	// never paired into runs or sent to destinations.
+	Flag        string            `json:"flag"`
 	ReceivedAt  time.Time         `json:"received_at"`
 	Raw         string            `json:"raw"`
 	Detail      protocol.Passing  `json:"detail"`
@@ -374,15 +387,21 @@ func DedupeKey(p *protocol.Passing) any {
 	return fmt.Sprintf("%s|%d|%d|%s|%s", p.BoxID, p.FileNumber, p.PassingNo, p.Transponder, p.Time)
 }
 
-// InsertPassing stores a passing. It returns inserted=false when the same
-// decoder passing was already stored.
-func (s *Store) InsertPassing(ctx context.Context, source string, p *protocol.Passing, ts time.Time, point, raw string) (int64, bool, error) {
+// Read flags.
+const (
+	FlagRepeat = "repeat"
+	FlagAssign = "assign"
+)
+
+// InsertPassing stores a chip read; flag is "" for race passings. It returns
+// inserted=false when the same decoder passing was already stored.
+func (s *Store) InsertPassing(ctx context.Context, source string, p *protocol.Passing, ts time.Time, point, flag, raw string) (int64, bool, error) {
 	data, _ := json.Marshal(p)
 	res, err := s.db.ExecContext(ctx, `INSERT INTO passings(dedupe_key,source,transponder,passing_no,file_no,box_id,date,time,
-		timestamp,timing_point,hits,rssi,is_active,data,raw,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		timestamp,timing_point,flag,hits,rssi,is_active,data,raw,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(dedupe_key) DO NOTHING`,
 		DedupeKey(p), source, p.Transponder, p.PassingNo, p.FileNumber, p.BoxID, p.Date, p.Time,
-		ts.UTC().Format(time.RFC3339Nano), point, p.Hits, p.RSSI, p.IsActive, string(data), raw, now())
+		ts.UTC().Format(time.RFC3339Nano), point, flag, p.Hits, p.RSSI, p.IsActive, string(data), raw, now())
 	if err != nil {
 		return 0, false, err
 	}
@@ -397,7 +416,7 @@ func (s *Store) InsertPassing(ctx context.Context, source string, p *protocol.Pa
 // (re-read suppression for live reads that linger in front of the box).
 func (s *Store) SeenNear(ctx context.Context, chip, point string, t time.Time, window time.Duration) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM passings WHERE transponder=? AND timing_point=? AND timestamp>=? AND timestamp<=?`,
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM passings WHERE transponder=? AND timing_point=? AND flag='' AND timestamp>=? AND timestamp<=?`,
 		chip, point, t.Add(-window).UTC().Format(time.RFC3339Nano), t.Add(window).UTC().Format(time.RFC3339Nano)).Scan(&n)
 	return n > 0, err
 }
@@ -410,7 +429,7 @@ func (s *Store) MaxPassingNo(ctx context.Context, box string, file int) (int, er
 	return int(n.Int64), err
 }
 
-const passingCols = `p.id, p.source, p.transponder, p.timestamp, p.timing_point, p.received_at, p.raw, p.data,
+const passingCols = `p.id, p.source, p.transponder, p.timestamp, p.timing_point, p.flag, p.received_at, p.raw, p.data,
 	pa.id, pa.bib, pa.first_name, pa.last_name, pa.category`
 
 func scanPassing(sc interface{ Scan(...any) error }) (Passing, error) {
@@ -420,7 +439,7 @@ func scanPassing(sc interface{ Scan(...any) error }) (Passing, error) {
 		pid              sql.NullInt64
 		bib, fn, ln, cat sql.NullString
 	)
-	if err := sc.Scan(&p.ID, &p.Source, &p.Transponder, &ts, &p.TimingPoint, &recv, &p.Raw, &data, &pid, &bib, &fn, &ln, &cat); err != nil {
+	if err := sc.Scan(&p.ID, &p.Source, &p.Transponder, &ts, &p.TimingPoint, &p.Flag, &recv, &p.Raw, &data, &pid, &bib, &fn, &ln, &cat); err != nil {
 		return p, err
 	}
 	p.Timestamp, _ = time.Parse(time.RFC3339Nano, ts)
@@ -475,18 +494,41 @@ type Run struct {
 	Finish      time.Time    `json:"finish"`
 	ElapsedMS   int64        `json:"elapsed_ms"`
 	RunNo       int          `json:"run_no"` // 1-based run count for this transponder
+	Splits      []RunSplit   `json:"splits,omitempty"`
+	SessionID   int64        `json:"session_id"` // race-day session the run was filed under (0 = none)
 }
 
-// Runs pairs starts and finishes of the same chip into runs. Passings are
-// walked in arrival order: with a Store Mode loop the start is read out of the
-// tag at the box right next to its own finish read, so arrival order keeps
-// each start with its own finish even when riders overlap. The start may
-// arrive just before or just after its finish. Pairings shorter than
-// MinRunSeconds or longer than MaxRunSeconds are rejected. Newest runs first.
+// RunSplit is the time at one split point of a run.
+type RunSplit struct {
+	Point     string    `json:"point"`
+	At        time.Time `json:"at"`
+	ElapsedMS int64     `json:"elapsed_ms"` // since the start
+	SectorMS  int64     `json:"sector_ms"`  // since the previous point
+}
+
+// Runs pairs each chip's reads into runs: start -> splits (in course order)
+// -> finish. Reads are walked in arrival order: with Store Mode loops the
+// start and split times are read out of the tag at the box right next to the
+// finish read, so arrival order keeps them with their own finish. Loop reads
+// may arrive just before or just after the finish. Pairings shorter than
+// MinRunSeconds or longer than MaxRunSeconds are rejected. Each run carries
+// the race-day session it was filed under. Newest runs first.
 func (s *Store) Runs(ctx context.Context, set Settings) ([]Run, error) {
+	course := set.CourseOrDefault()
+	order := map[string]int{}
+	for i, p := range course {
+		order[p.Name] = i
+	}
+	startName, finishName := course[0].Name, course[len(course)-1].Name
+	names := make([]any, 0, len(course))
+	marks := make([]string, 0, len(course))
+	for _, p := range course {
+		names = append(names, p.Name)
+		marks = append(marks, "?")
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+passingCols+` FROM passings p
 		LEFT JOIN participants pa ON pa.transponder = p.transponder
-		WHERE p.timing_point IN (?, ?) ORDER BY p.id`, set.StartPoint, set.FinishPoint)
+		WHERE p.flag='' AND p.timing_point IN (`+strings.Join(marks, ",")+`) ORDER BY p.id`, names...)
 	if err != nil {
 		return nil, err
 	}
@@ -496,41 +538,93 @@ func (s *Store) Runs(ctx context.Context, set Settings) ([]Run, error) {
 		max = 10 * time.Minute
 	}
 	min := time.Duration(set.MinRunSeconds) * time.Second
-	valid := func(st, fin Passing) bool {
-		el := fin.Timestamp.Sub(st.Timestamp)
-		return el > 0 && el >= min && el <= max
+
+	type chipState struct {
+		pending []Passing // start/split reads not yet used by a run
+		finish  *Passing  // finish still waiting for a late start
 	}
-	openStart := map[string]Passing{}  // start waiting for its finish
-	openFinish := map[string]Passing{} // finish whose start may still arrive
+	chips := map[string]*chipState{}
 	count := map[string]int{}
 	var runs []Run
-	pair := func(st, fin Passing) {
-		delete(openStart, fin.Transponder)
-		delete(openFinish, fin.Transponder)
+
+	// build tries to make a run ending at fin from the pending reads.
+	build := func(st *chipState, fin Passing) bool {
+		var start *Passing
+		for i := len(st.pending) - 1; i >= 0; i-- {
+			p := st.pending[i]
+			if p.TimingPoint != startName {
+				continue
+			}
+			el := fin.Timestamp.Sub(p.Timestamp)
+			if el > 0 && el >= min && el <= max {
+				start = &st.pending[i]
+				break
+			}
+		}
+		if start == nil {
+			return false
+		}
+		run := Run{Transponder: fin.Transponder, Participant: fin.Participant, StartID: start.ID, FinishID: fin.ID,
+			Start: start.Timestamp, Finish: fin.Timestamp, ElapsedMS: fin.Timestamp.Sub(start.Timestamp).Milliseconds()}
+		// first read of each split point between start and finish, in course order
+		seen := map[string]bool{}
+		var splits []Passing
+		for _, p := range st.pending {
+			if p.TimingPoint == startName || seen[p.TimingPoint] || !p.Timestamp.After(start.Timestamp) || !p.Timestamp.Before(fin.Timestamp) {
+				continue
+			}
+			seen[p.TimingPoint] = true
+			splits = append(splits, p)
+		}
+		sort.SliceStable(splits, func(i, j int) bool { return order[splits[i].TimingPoint] < order[splits[j].TimingPoint] })
+		prev := start.Timestamp
+		for _, p := range splits {
+			run.Splits = append(run.Splits, RunSplit{Point: p.TimingPoint, At: p.Timestamp,
+				ElapsedMS: p.Timestamp.Sub(start.Timestamp).Milliseconds(), SectorMS: p.Timestamp.Sub(prev).Milliseconds()})
+			prev = p.Timestamp
+		}
 		count[fin.Transponder]++
-		runs = append(runs, Run{Transponder: fin.Transponder, Participant: fin.Participant, StartID: st.ID, FinishID: fin.ID,
-			Start: st.Timestamp, Finish: fin.Timestamp, ElapsedMS: fin.Timestamp.Sub(st.Timestamp).Milliseconds(),
-			RunNo: count[fin.Transponder]})
+		run.RunNo = count[fin.Transponder]
+		runs = append(runs, run)
+		st.pending, st.finish = nil, nil
+		return true
 	}
+
 	for rows.Next() {
 		p, err := scanPassing(rows)
 		if err != nil {
 			return nil, err
 		}
-		if p.TimingPoint == set.StartPoint {
-			if fin, ok := openFinish[p.Transponder]; ok && valid(p, fin) {
-				pair(p, fin) // start read out just after its finish
-				continue
+		st := chips[p.Transponder]
+		if st == nil {
+			st = &chipState{}
+			chips[p.Transponder] = st
+		}
+		if p.TimingPoint == finishName {
+			if !build(st, p) {
+				fin := p
+				st.finish = &fin // its start may still be read out
 			}
-			openStart[p.Transponder] = p // a newer start replaces an abandoned one
-			delete(openFinish, p.Transponder)
 			continue
 		}
-		if st, ok := openStart[p.Transponder]; ok && valid(st, p) {
-			pair(st, p)
-			continue
+		st.pending = append(st.pending, p)
+		if p.TimingPoint == startName && st.finish != nil {
+			if !build(st, *st.finish) {
+				// a start that can't belong to the waiting finish opens a new run
+				st.finish = nil
+				st.pending = []Passing{p}
+			}
 		}
-		openFinish[p.Transponder] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sessions, err := s.runSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range runs {
+		runs[i].SessionID = sessions[runs[i].FinishID]
 	}
 	sort.SliceStable(runs, func(i, j int) bool {
 		return max64(runs[i].StartID, runs[i].FinishID) > max64(runs[j].StartID, runs[j].FinishID)
@@ -538,7 +632,7 @@ func (s *Store) Runs(ctx context.Context, set Settings) ([]Run, error) {
 	if runs == nil {
 		runs = []Run{}
 	}
-	return runs, rows.Err()
+	return runs, nil
 }
 
 func max64(a, b int64) int64 {
@@ -561,6 +655,86 @@ func (s *Store) RunFor(ctx context.Context, set Settings, passingID int64) (*Run
 		}
 	}
 	return nil, nil
+}
+
+// ReadFilter narrows the chip-read history. Zero values mean "any".
+type ReadFilter struct {
+	Search   string    // chip code, bib, or rider name
+	Point    string    // timing point name
+	Kind     string    // "" all, "race", "repeat", "assign"
+	From, To time.Time // read timestamp range
+	BeforeID int64     // paging: only reads older than this id
+	Limit    int       // page size; <= 0 means no limit
+}
+
+func (f ReadFilter) where() (string, []any) {
+	var conds []string
+	var args []any
+	if q := strings.TrimSpace(f.Search); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, `(p.transponder LIKE ? OR pa.bib = ? OR (pa.first_name || ' ' || pa.last_name) LIKE ?)`)
+		args = append(args, like, q, like)
+	}
+	if f.Point != "" {
+		conds = append(conds, `p.timing_point = ?`)
+		args = append(args, f.Point)
+	}
+	switch f.Kind {
+	case "race":
+		conds = append(conds, `p.flag = ''`)
+	case FlagRepeat, FlagAssign:
+		conds = append(conds, `p.flag = ?`)
+		args = append(args, f.Kind)
+	}
+	if !f.From.IsZero() {
+		conds = append(conds, `p.timestamp >= ?`)
+		args = append(args, f.From.UTC().Format(time.RFC3339Nano))
+	}
+	if !f.To.IsZero() {
+		conds = append(conds, `p.timestamp <= ?`)
+		args = append(args, f.To.UTC().Format(time.RFC3339Nano))
+	}
+	if len(conds) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+// Reads returns chip reads matching f, newest first, and how many reads match
+// in total (ignoring paging).
+func (s *Store) Reads(ctx context.Context, f ReadFilter) ([]Passing, int, error) {
+	const from = ` FROM passings p LEFT JOIN participants pa ON pa.transponder = p.transponder`
+	where, args := f.where()
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+from+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if f.BeforeID > 0 {
+		if where == "" {
+			where = " WHERE p.id < ?"
+		} else {
+			where += " AND p.id < ?"
+		}
+		args = append(args, f.BeforeID)
+	}
+	q := `SELECT ` + passingCols + from + where + ` ORDER BY p.id DESC`
+	if f.Limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", f.Limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Passing{}
+	for rows.Next() {
+		p, err := scanPassing(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, p)
+	}
+	return out, total, rows.Err()
 }
 
 func (s *Store) PassingCount(ctx context.Context) (int, error) {
@@ -670,7 +844,7 @@ func (s *Store) Enqueue(ctx context.Context, passingID int64) error {
 // added mid-race, or a resend after the remote lost data).
 func (s *Store) Backfill(ctx context.Context, destID int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO deliveries(destination_id,passing_id,next_attempt_at)
-		SELECT ?, id, ? FROM passings WHERE true
+		SELECT ?, id, ? FROM passings WHERE flag=''
 		ON CONFLICT(destination_id,passing_id) DO UPDATE SET status='pending', attempts=0, last_error='', next_attempt_at=excluded.next_attempt_at`,
 		destID, now())
 	if err != nil {

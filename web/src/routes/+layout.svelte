@@ -12,7 +12,10 @@
 
 	const nav = [
 		{ href: '/', label: 'Live timing', icon: 'live' },
+		{ href: '/race', label: 'Race day', icon: 'flag' },
+		{ href: '/reads', label: 'Chip reads', icon: 'history' },
 		{ href: '/riders', label: 'Riders', icon: 'riders' },
+		{ href: '/course', label: 'Course', icon: 'route' },
 		{ href: '/device', label: 'Timing box', icon: 'device' },
 		{ href: '/relay', label: 'Result sharing', icon: 'relay' },
 		{ href: '/settings', label: 'Settings', icon: 'settings' }

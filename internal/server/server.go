@@ -51,10 +51,24 @@ func New(a *app.App, version string, shutdown func()) http.Handler {
 
 	mux.HandleFunc("GET /api/passings", s.passings)
 	mux.HandleFunc("GET /api/passings.csv", s.passingsCSV)
+	mux.HandleFunc("GET /api/reads", s.reads)
+	mux.HandleFunc("GET /api/reads.csv", s.readsCSV)
 	mux.HandleFunc("POST /api/passings", s.manualPassing)
 	mux.HandleFunc("DELETE /api/passings", s.clearPassings)
 	mux.HandleFunc("GET /api/runs", s.runs)
 	mux.HandleFunc("GET /api/runs.csv", s.runsCSV)
+	mux.HandleFunc("PUT /api/runs/{id}/session", s.fileRun)
+
+	mux.HandleFunc("GET /api/sessions", s.sessions)
+	mux.HandleFunc("POST /api/sessions", s.saveSession)
+	mux.HandleFunc("POST /api/sessions/template", s.sessionTemplate)
+	mux.HandleFunc("PUT /api/sessions/{id}", s.saveSession)
+	mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
+	mux.HandleFunc("POST /api/sessions/{id}/status", s.sessionStatus)
+	mux.HandleFunc("POST /api/sessions/{id}/move", s.moveSession)
+	mux.HandleFunc("GET /api/sessions/{id}/results", s.sessionResults)
+	mux.HandleFunc("POST /api/sessions/{id}/seed", s.seedSession)
+	mux.HandleFunc("PUT /api/sessions/{id}/heats", s.setHeat)
 
 	mux.HandleFunc("GET /api/participants", s.participants)
 	mux.HandleFunc("POST /api/participants", s.saveParticipant)
@@ -266,27 +280,92 @@ func (s *Server) passings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, ps)
 }
 
+// passingsCSV exports every chip read (kept for existing links).
 func (s *Server) passingsCSV(w http.ResponseWriter, r *http.Request) {
-	ps, err := s.a.Store.RecentPassings(r.Context(), 0)
+	s.writeReadsCSV(w, r, store.ReadFilter{}, "chip-reads.csv")
+}
+
+// readFilter parses ?q=&point=&kind=&from=&to=&before=&limit= . Times accept
+// RFC 3339 or the browser's local "2006-01-02T15:04" form.
+func readFilter(r *http.Request) (store.ReadFilter, error) {
+	q := r.URL.Query()
+	f := store.ReadFilter{Search: q.Get("q"), Point: q.Get("point"), Kind: q.Get("kind")}
+	parse := func(v string) (time.Time, error) {
+		if v == "" {
+			return time.Time{}, nil
+		}
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02T15:04"} {
+			if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+				return t, nil
+			}
+		}
+		return time.Time{}, fmt.Errorf("can't read the time %q", v)
+	}
+	var err error
+	if f.From, err = parse(q.Get("from")); err != nil {
+		return f, err
+	}
+	if f.To, err = parse(q.Get("to")); err != nil {
+		return f, err
+	}
+	f.BeforeID, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	return f, nil
+}
+
+// reads pages through the full chip-read history.
+func (s *Server) reads(w http.ResponseWriter, r *http.Request) {
+	f, err := readFilter(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 200
+	}
+	rows, total, err := s.a.Store.Reads(r.Context(), f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"reads": rows, "total": total})
+}
+
+func (s *Server) readsCSV(w http.ResponseWriter, r *http.Request) {
+	f, err := readFilter(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	f.Limit, f.BeforeID = 0, 0
+	s.writeReadsCSV(w, r, f, "chip-reads.csv")
+}
+
+func (s *Server) writeReadsCSV(w http.ResponseWriter, r *http.Request, f store.ReadFilter, name string) {
+	ps, _, err := s.a.Store.Reads(r.Context(), f)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv")
-	w.Header().Set("Content-Disposition", `attachment; filename="passings.csv"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"id", "timestamp", "timing_point", "transponder", "bib", "first_name", "last_name", "category",
-		"device", "passing_no", "loop_id", "hits", "rssi", "battery", "source"})
+	_ = cw.Write([]string{"id", "timestamp", "timing_point", "type", "transponder", "bib", "first_name", "last_name", "category",
+		"device", "passing_no", "loop_id", "stored", "hits", "rssi", "battery", "source", "received_at", "raw"})
 	for i := len(ps) - 1; i >= 0; i-- {
 		p := ps[i]
 		var bib, fn, ln, cat string
 		if p.Participant != nil {
 			bib, fn, ln, cat = p.Participant.Bib, p.Participant.FirstName, p.Participant.LastName, p.Participant.Category
 		}
-		_ = cw.Write([]string{strconv.FormatInt(p.ID, 10), p.Timestamp.Format(time.RFC3339Nano), p.TimingPoint, p.Transponder,
+		kind := p.Flag
+		if kind == "" {
+			kind = "race"
+		}
+		_ = cw.Write([]string{strconv.FormatInt(p.ID, 10), p.Timestamp.Format(time.RFC3339Nano), p.TimingPoint, kind, p.Transponder,
 			bib, fn, ln, cat, p.Detail.BoxID, strconv.Itoa(p.Detail.PassingNo), strconv.Itoa(p.Detail.LoopID),
-			strconv.Itoa(p.Detail.Hits), strconv.FormatFloat(p.Detail.RSSI, 'f', 2, 64),
-			strconv.FormatFloat(p.Detail.Battery, 'f', 2, 64), p.Source})
+			strconv.FormatBool(p.Detail.Stored), strconv.Itoa(p.Detail.Hits), strconv.FormatFloat(p.Detail.RSSI, 'f', 2, 64),
+			strconv.FormatFloat(p.Detail.Battery, 'f', 2, 64), p.Source, p.ReceivedAt.Format(time.RFC3339Nano), p.Raw})
 	}
 	cw.Flush()
 }

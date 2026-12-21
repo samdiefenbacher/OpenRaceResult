@@ -1,99 +1,152 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/lockup-dark.png">
-    <img src="docs/img/lockup-light.png" alt="OpenRaceResult" width="520">
+    <img src="docs/img/lockup-light.png" alt="OpenRaceResult" width="440">
   </picture>
 </p>
 
+<h3 align="center">Open-source race timing for RFID transponder systems</h3>
+
 <p align="center">
-  <b>Open-source race timing for RFID transponder hardware.</b><br>
-  Plug in the timing box, link chips to riders, get live run times, push results anywhere.<br>
-  One small app for <b>macOS</b> and <b>Windows</b>. No vendor software, no account, no internet required.
+  Read the timing box over USB, build the course and the race-day schedule,<br>
+  and publish live results. One app for macOS and Windows that runs fully offline.
 </p>
 
 <p align="center">
-  <a href="https://github.com/samdiefenbacher/OpenRaceResult/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/samdiefenbacher/OpenRaceResult/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/samdiefenbacher/OpenRaceResult/releases"><img alt="Release" src="https://img.shields.io/github/v/release/samdiefenbacher/OpenRaceResult?color=3d5afe&label=download"></a>
-  <img alt="Go" src="https://img.shields.io/badge/Go-single%20binary-00ADD8?logo=go&logoColor=white">
-  <img alt="Platforms" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-supported-111">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-111"></a>
+  <a href="https://github.com/samdiefenbacher/OpenRaceResult/releases"><img alt="Download" src="https://img.shields.io/github/v/release/samdiefenbacher/OpenRaceResult?color=3046e8&label=download&style=flat-square"></a>
+  <a href="https://github.com/samdiefenbacher/OpenRaceResult/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/samdiefenbacher/OpenRaceResult/ci.yml?branch=main&label=tests&style=flat-square"></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-single%20binary-14171c?style=flat-square">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-14171c?style=flat-square"></a>
 </p>
-
----
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/img/live-dark.png">
-    <img src="docs/img/live.png" alt="Live timing: latest finish, runs and leaderboard" width="100%">
-  </picture>
+  <a href="#quick-start">Quick start</a> &nbsp;&middot;&nbsp;
+  <a href="#set-up-a-race">Set up a race</a> &nbsp;&middot;&nbsp;
+  <a href="#sending-results">Sending results</a> &nbsp;&middot;&nbsp;
+  <a href="docs/PROTOCOL.md">Device protocol</a> &nbsp;&middot;&nbsp;
+  <a href="docs/RELAY.md">Webhook reference</a>
 </p>
 
-## What it does
+<br>
 
-```
- top of the hill                                   bottom of the hill
- ┌────────────┐   rider crosses   ┌──────────┐     ┌──────────────┐  USB   ┌──────────────────┐   HTTPS   ┌─────────────┐
- │  loop box  │ ───────────────▶  │   chip   │ ──▶ │ USB timing   │ ─────▶ │  OpenRaceResult  │ ────────▶ │ your results│
- │ Store Mode │  time stored in   │ on rider │     │ box (finish) │ serial │  laptop app      │ webhooks  │ site / API  │
- └────────────┘  the transponder  └──────────┘     └──────────────┘        └──────────────────┘           └─────────────┘
-                                                                              │  live UI + /ws feed
-                                                                              ▼  for screens at the finish
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/live-dark.png">
+  <img src="docs/img/live.png" alt="Live timing: the latest finish, split times and the running session's leaderboard">
+</picture>
 
-- **Reads the box directly** over USB serial (virtual COM port) or the network (TCP 3601), using the decoder's ASCII protocol. You don't need the vendor software running, or even installed.
-- **Understands Store Mode loops.** The start time stamped at the top-of-hill loop comes off the chip at the finish. OpenRaceResult tags it as `Start`, tags the live read as `Finish`, and **pairs them into runs with elapsed times**.
-- **Shows the hardware's own status**: power, battery, antennas, Active Extension, **loop channel / ID / power / connected**, GPS, temperatures and error flags. It polls every 5 seconds.
-- **Finds boxes for you.** **Search** probes every serial port (and optionally your LAN) and lists what answers.
-- **Links chips to riders.** Import a CSV, type codes in, or press **Scan chip** and hold the tag to the box.
-- **Never loses a passing.** Everything goes into SQLite first, then a per-destination **outbox** delivers it in order. If the hill has no signal, it retries until it gets through.
-- **Relays anywhere**: signed JSON **webhooks**, or **URL templates** (`…?bib={bib}&time={elapsed}`) for platforms that take simple calls.
-- **Works with no hardware.** A built-in simulator plays a USB box with a Store Mode loop, so you can build your integration at your desk.
+<br>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <b>Reads the hardware directly</b><br>
+      Talks to the timing box over USB or the network using its own ASCII protocol. No vendor software needs to be installed or running.
+    </td>
+    <td width="33%" valign="top">
+      <b>Any course, any number of loops</b><br>
+      Start, as many splits as you have loops, and a finish. Loops in Store Mode are read out of the chip at the box, so they need no cables.
+    </td>
+    <td width="33%" valign="top">
+      <b>Practice to final, over several days</b><br>
+      Plan practice, qualifying, heat rounds and finals for each day. Heats are seeded from qualifying, and riders who advance are marked automatically.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Never loses a read</b><br>
+      Every read is saved to a local database before anything else happens, including repeats and chip assignments, and stays searchable as a record.
+    </td>
+    <td valign="top">
+      <b>Results go out even with bad signal</b><br>
+      Signed webhooks and URL calls are queued and sent in order. If the hill loses signal, they wait and retry until delivered.
+    </td>
+    <td valign="top">
+      <b>Built for the finish line</b><br>
+      A light theme you can read in the sun, a dark theme for evenings, and a built-in simulator so you can practise before race day.
+    </td>
+  </tr>
+</table>
 
 ## Quick start
 
-1. **Download** the latest release for your OS from [Releases](https://github.com/samdiefenbacher/OpenRaceResult/releases).
-   - **macOS:** unzip, drag `OpenRaceResult.app` to Applications. The first time, **right-click → Open** (the app isn't notarized yet).
-   - **Windows:** unzip and run `OpenRaceResult.exe`. Closing the console window quits the app.
-2. The app opens **http://127.0.0.1:8360** in your browser. That page is the whole UI.
-3. **Settings:** set the event name and race day, pick **USB cable** and the box's port (or use **Timing box → Search**), then **Save and reconnect**.
-4. **Riders:** import your start list and assign chips.
-5. **Result sharing:** add the endpoint that should receive results and press **Send test**.
+1. **Download** the latest build from [Releases](https://github.com/samdiefenbacher/OpenRaceResult/releases).
+   - **macOS:** unzip and move `OpenRaceResult.app` to Applications. The first time, right-click it and choose **Open** (the app isn't notarized yet).
+   - **Windows:** unzip and run `OpenRaceResult.exe`. Closing its window quits the app.
+2. The app opens **http://127.0.0.1:8360** in your browser. That page is the whole interface.
+3. Plug in the timing box, open **Timing box**, press **Search**, and choose **Connect** next to the box it finds.
 
-> No box handy? In **Settings** choose **Simulator**, save, and press **Connect**. A rider finishes every few seconds.
+No hardware yet? In **Settings**, set the connection to **Simulator**, save, and press **Connect**. Simulated riders come down your configured course every few seconds.
 
-## Screens
+## Set up a race
 
-| Timing box | Riders |
-|---|---|
-| <img src="docs/img/device.png" alt="Timing box status: power, loop power, antennas and raw data"> | <img src="docs/img/riders.png" alt="Rider list with scan-to-assign chips"> |
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/course.png" alt="Course page: timing points with loop IDs and distances"></td>
+    <td width="50%"><img src="docs/img/race-qualifying.png" alt="Race day page: schedule and qualifying standings with splits"></td>
+  </tr>
+</table>
 
-| Result sharing |
-|---|
-| <img src="docs/img/relay.png" alt="Result sharing destinations with delivery counts"> |
+1. **Course:** add a timing point for each loop in the order riders pass them. The first point is the start, the last is the finish, and anything in between is a split. Each loop is matched by the **loop ID** set on the loop box. The finish is usually the box plugged into the laptop.
+2. **Riders:** import a CSV start list (bib, first name, last name, category, chip), then press **Scan chip** beside each rider and hold their tag near the box.
+3. **Race day:** set the number of days in **Settings**, then build each day's schedule, or start from the *practice, qualifying, heats and final* template.
+4. **Run it:** press **Start** on a session when riders go out. Every finished run is filed under the running session. When qualifying is done, open the first heat round, choose **Seed heats**, and start it.
+5. **Share results:** add your results website or scoreboard under **Result sharing** and press **Send test**.
 
-Light by default for reading in the sun at the finish line, with a dark theme for evenings (or follow the system).
+<details>
+<summary><b>Example: a downhill skate course with three loops</b></summary>
+<br>
 
-## Course setup (downhill skate example)
-
-| Where | Hardware | Setting | Becomes |
+| Timing point | Hardware | Detected by | Distance |
 |---|---|---|---|
-| Top of the hill | Loop box in **Store Mode**, loop ID **1** | Settings → Loops: `ID 1 → Start` | `Start` passing (stored in the chip) |
-| Bottom of the hill | **USB timing box** → laptop | Settings → Reads at this timing box: `Finish` | `Finish` passing (live read) |
-| Laptop | OpenRaceResult | Runs start at `Start`, end at `Finish`, between 5 s and 600 s | **Run** with elapsed time |
+| Start | Loop box in Store Mode at the top | Loop ID 1 | 0 m |
+| Hairpin | Loop box in Store Mode | Loop ID 2 | 450 m |
+| Speed trap | Loop box in Store Mode | Loop ID 3 | 980 m |
+| Finish | USB timing box at the bottom, plugged into the laptop | The timing box's own reads | 1,400 m |
 
-Runs are paired in the order the box receives them, so each stored start stays with its own finish even when riders overlap on the course. Both boxes must share a time base (GPS or the Active system's time sync), because the start time comes from the loop's clock and the finish from the USB box's.
+Each loop stamps its time into the rider's chip. At the finish, the box reads the stored times out along with the live finish read. OpenRaceResult pairs them into one run with two split times and three sector times. Every loop and the box need a shared time base (GPS or the system's time sync).
 
-## Sending results: how it works
+</details>
 
-Results leave the laptop as **outbound HTTPS webhooks**. The laptop is usually on 4G behind NAT, so nothing on the internet can reach *it*, and a WebSocket would lose data whenever the signal drops. Webhooks plus a persistent outbox give you:
+<details>
+<summary><b>How sessions are ranked</b></summary>
+<br>
 
-- **in-order, at-least-once delivery** with a stable `Idempotency-Key` per batch, so your endpoint can de-duplicate retries;
-- **HMAC-SHA256 signatures** (`X-ORR-Signature`) so your endpoint knows the data came from your laptop;
-- **backoff retries** on network errors and 5xx, **parked failures** on 4xx (with a one-click retry), and **Resend everything** for late-added endpoints.
+| Session type | Ranking | Moving on |
+|---|---|---|
+| Practice | Best counted run | Optional: top N |
+| Qualifying | Best counted run (e.g. best of the first 2 runs) | Top N overall |
+| Heat round | Finish order within each heat | Top N from each heat |
+| Final | Finish order | n/a |
 
-For live screens *at the venue*, connect to the local WebSocket at `ws://<laptop>:8360/ws`.
+Heats are seeded serpentine from an earlier session, so each heat gets a fair spread of fast qualifiers. With 8 riders in 2 heats, heat 1 gets seeds 1, 4, 5 and 8 and heat 2 gets 2, 3, 6 and 7. Riders can be moved between heats by hand, and any run can be moved to a different session if it was filed under the wrong one.
 
-A finish passing looks like this on the wire:
+</details>
+
+## Every screen
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/race-heats.png" alt="Heat round with finish order and riders who advance"><p align="center"><sub>Heat rounds with finish order</sub></p></td>
+    <td width="50%"><img src="docs/img/chip-reads.png" alt="Chip reads history with filters"><p align="center"><sub>Every chip read, searchable and exportable</sub></p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/img/timing-box.png" alt="Timing box status with loop power and antennas"><p align="center"><sub>Timing box health, loop power and raw data</sub></p></td>
+    <td><img src="docs/img/riders.png" alt="Riders list with chip assignment"><p align="center"><sub>Riders and chip assignment</sub></p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/img/result-sharing.png" alt="Result sharing destinations"><p align="center"><sub>Result sharing with delivery status</sub></p></td>
+    <td><img src="docs/img/live-dark.png" alt="Live timing in the dark theme"><p align="center"><sub>Dark theme</sub></p></td>
+  </tr>
+</table>
+
+## Sending results
+
+The timing laptop usually sits on a phone hotspot, so nothing on the internet can connect to it. Results therefore leave as **outbound HTTPS requests** through a local outbox:
+
+- **In order, at least once.** Each batch carries a stable `Idempotency-Key`, so your server can ignore resends.
+- **Signed.** `X-ORR-Signature` is an HMAC-SHA256 of the request, made with a secret you choose.
+- **Retried.** Network errors and 5xx responses retry with backoff. 4xx responses wait for you to press **Retry failed**.
+- **Two formats.** JSON webhooks with full detail, or one simple URL call per result, such as `https://example.com/save?bib={bib}&time={elapsed}`.
 
 ```json
 {
@@ -103,72 +156,86 @@ A finish passing looks like this on the wire:
     "transponder": "KCBKM93", "timing_point": "Finish", "bib": "12",
     "participant": { "first_name": "Ada", "last_name": "Lovelace", "category": "Open" },
     "timestamp": "2026-06-14T10:00:47.312Z",
-    "run": { "start": "2026-06-14T10:00:00Z", "elapsed_ms": 47312, "run_no": 1 }
+    "run": {
+      "elapsed_ms": 47312, "run_no": 1, "session_id": 2,
+      "splits": [
+        { "point": "Hairpin", "elapsed_ms": 15220, "sector_ms": 15220 },
+        { "point": "Speed trap", "elapsed_ms": 31904, "sector_ms": 16684 }
+      ]
+    }
   }]
 }
 ```
 
-The full spec, header list, signature-check snippets (Node and Go), template placeholders and WebSocket events are in **[docs/RELAY.md](docs/RELAY.md)**.
+Screens at the venue can follow along live on the local WebSocket at `ws://<laptop>:8360/ws`. The full payload, headers, signature-check code and URL placeholders are in **[docs/RELAY.md](docs/RELAY.md)**.
 
-## How it's built
+## Reference
+
+<details>
+<summary><b>Supported hardware and protocol</b></summary>
+<br>
+
+OpenRaceResult speaks the decoder ASCII protocol used over TCP port 3601 and USB or RS232 serial. It handles pushed passings, resuming after a disconnect, the status of the box, loops and antennas, and Active transponders with Store Mode loops. It was built from the published record formats and has been tested against a simulator. The first field test is a downhill skate race. If your box sends something the app doesn't recognise, open an issue with a few lines from `raw.log`. Details and open questions are in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**.
+
+</details>
+
+<details>
+<summary><b>Local API</b></summary>
+<br>
+
+Everything in the interface is plain JSON over HTTP on `127.0.0.1:8360`, so it can be scripted.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/status` | Connection and decoded box status |
+| `GET /api/reads`, `/api/reads.csv` | Every chip read; filter with `q`, `kind`, `point`, `from`, `to` |
+| `GET /api/runs`, `/api/runs.csv` | Runs with splits and their session |
+| `GET /api/sessions`, `/api/sessions/{id}/results` | Race-day schedule, standings and heats |
+| `POST /api/sessions/{id}/status`, `/seed` | Start or finish a session, seed heats |
+| `POST /api/passings` | Record a missed read: `{ "bib": "12" }` |
+| `GET/POST/PUT/DELETE /api/participants` | Riders; `POST /api/participants/import` takes CSV |
+| `GET/POST/PUT/DELETE /api/destinations` | Result sharing; `/{id}/test`, `/{id}/retry`, `/{id}/backfill` |
+
+</details>
+
+<details>
+<summary><b>How it's built</b></summary>
+<br>
 
 ```
-main.go                 single binary: HTTP server + embedded UI, opens your browser
-internal/protocol       ASCII protocol: passing records, #P pushes, GETSTATUS decoding
-internal/reader         serial / TCP / simulator sources, handshake, resume, keep-alive, auto-detect
-internal/store          SQLite (pure Go, no cgo): riders, passings, runs, destinations, outbox
-internal/relay          per-destination delivery workers: webhooks + URL templates, retries, signing
-internal/hub            live event fan-out to WebSocket clients
-internal/server         JSON API + /ws + embedded SvelteKit UI
-web/                    SvelteKit 3 UI (static build, embedded with go:embed)
+main.go                single binary: web server + embedded UI, opens the browser
+internal/protocol      device protocol: passing records, pushes, GETSTATUS decoding
+internal/reader        serial, TCP and simulator sources; handshake, resume, auto-detect
+internal/store         SQLite: riders, reads, course, runs and splits, sessions, heats, outbox
+internal/relay         delivery workers for webhooks and URL calls, with retries and signing
+internal/server        JSON API, live WebSocket, embedded SvelteKit UI
+web/                   SvelteKit interface, built into the binary
 ```
 
-- **Go**, cross-compiled with no cgo: `modernc.org/sqlite`, `go.bug.st/serial`, `coder/websocket`.
-- **SvelteKit** single-page app, served from inside the binary. IBM Plex is bundled, so it works fully offline.
-- Data lives in your user config folder (`%AppData%\OpenRaceResult` / `~/Library/Application Support/OpenRaceResult`): `openraceresult.db`, plus `raw.log`, which holds every line the box sent, for audits and debugging.
+Go with no cgo (`modernc.org/sqlite`, `go.bug.st/serial`, `coder/websocket`), so it cross-compiles to every platform. Data lives in `%AppData%\OpenRaceResult` or `~/Library/Application Support/OpenRaceResult`, along with `raw.log`, which keeps every line the box sent.
 
-Protocol details and what still needs checking on real hardware: **[docs/PROTOCOL.md](docs/PROTOCOL.md)**.
+</details>
 
-## Develop
+<details>
+<summary><b>Develop</b></summary>
+<br>
 
 ```bash
-# requirements: Go 1.26+, Node 22+
-make web          # build the UI into internal/server/dist
-go run . -data ./.data
+# Go 1.26+, Node 22+
+make web               # build the UI into the binary
+go run . -data ./.data # http://127.0.0.1:8360
 
-# UI with hot reload (proxies /api and /ws to the Go app on :8360)
-cd web && npm run dev
-
-make test         # Go tests + svelte-check
+cd web && npm run dev  # UI with hot reload, proxied to the Go app
+make test              # Go tests + svelte-check
 ```
 
-Flags: `-listen 127.0.0.1:8360` · `-data <dir>` · `-no-browser` · `-version`.
+Flags: `-listen 127.0.0.1:8360`, `-data <dir>`, `-no-browser`, `-version`. Push a `v*` tag to build the macOS app, the Windows exe and a Linux binary as a GitHub release.
 
-Releases: push a `v*` tag. GitHub Actions builds the universal macOS `.app`, the Windows `.exe` (with icon) and a Linux binary, then attaches them to the release.
-
-## API
-
-Everything in the UI is plain JSON over HTTP, so you can script it:
-
-| | |
-|---|---|
-| `GET /api/status` | reader state + decoded device status |
-| `GET /api/passings` · `/api/passings.csv` | passings (newest first) · CSV export |
-| `GET /api/runs` · `/api/runs.csv` | paired runs · CSV export |
-| `POST /api/passings` | manual passing `{ "bib": "12" }` or `{ "transponder": "…", "start": true }` |
-| `GET/POST/PUT/DELETE /api/participants` | riders; `POST /api/participants/import` takes CSV |
-| `POST /api/assign` | `{ "participant_id": 3 }` arms tap-to-assign |
-| `POST /api/detect` | `{ "lan": true }` probes serial ports and the local network |
-| `POST /api/reader/command` | send a raw command, e.g. `{ "command": "GETTIME" }` |
-| `GET/POST/PUT/DELETE /api/destinations` | relay endpoints; `/{id}/test`, `/{id}/retry`, `/{id}/backfill` |
-
-## Status
-
-Early and moving fast. The protocol layer follows the published record formats and is covered by tests, and the full pipeline runs end to end against the simulator. **First field test: a downhill skate race (USB box + Store Mode loop).** If your hardware prints something the parser doesn't recognise, open an issue with a few lines from `raw.log`.
+</details>
 
 ## Disclaimer
 
-OpenRaceResult is an independent open-source project. It is **not affiliated with, endorsed by, or supported by RACE RESULT AG** or any timing-hardware manufacturer. Product names are used only to describe compatibility. Use it at your own risk, and keep a backup timing method for events where results matter.
+OpenRaceResult is an independent open-source project. It is not affiliated with, endorsed by, or supported by RACE RESULT AG or any other timing-hardware maker. Product names are used only to describe compatibility. Always keep a backup timing method for events where results matter.
 
 ## License
 

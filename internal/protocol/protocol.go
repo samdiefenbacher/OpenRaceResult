@@ -242,6 +242,32 @@ func parseClock(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// TimestampAt resolves the passing's wall-clock time for a read received at
+// received. Boxes without a GPS fix report day offsets (0000-00-00, ...) that
+// restart whenever the box restarts, so those are placed on the day the read
+// arrived, or the day before when the time of day is later than the arrival
+// (a read from just before midnight that arrived just after it). Multi-day
+// events therefore need no date setting.
+func (p *Passing) TimestampAt(received time.Time, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.Local
+	}
+	if p.Date != "" && !strings.HasPrefix(p.Date, "0000-") {
+		return p.Timestamp(time.Time{}, loc)
+	}
+	clock, err := parseClock(p.Time)
+	if err != nil {
+		return time.Time{}, false
+	}
+	r := received.In(loc)
+	y, m, d := r.Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc).Add(clock)
+	if t.After(r.Add(time.Hour)) {
+		t = t.AddDate(0, 0, -1)
+	}
+	return t, true
+}
+
 // Format renders a passing as a record line (without "#P;" or line ending),
 // using the protocol >= 2.6 field layout. Used by the simulator and tests.
 func (p *Passing) Format() string {

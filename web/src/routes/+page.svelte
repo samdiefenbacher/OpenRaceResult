@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, fmtClock, fmtElapsed, who, type Settings, type Run } from '#lib/api.ts';
+	import { api, fmtClock, fmtElapsed, who, type Settings, type Run, type Session } from '#lib/api.ts';
 	import { live } from '#lib/live.svelte.ts';
 	import Icon from '#lib/Icon.svelte';
 
@@ -10,14 +10,27 @@
 	let manualStart = $state(false);
 	let manualMsg = $state<{ ok: boolean; text: string } | null>(null);
 
+	let sessions = $state<Session[]>([]);
+	async function loadSessions() {
+		sessions = (await api.get<{ sessions: Session[] }>('/api/sessions')).sessions;
+	}
 	onMount(async () => {
 		settings = await api.get<Settings>('/api/settings');
+		await loadSessions();
 	});
+	$effect(() => {
+		live.schedule;
+		loadSessions();
+	});
+	const running = $derived(sessions.find((x) => x.status === 'running'));
+	const sessionName = (id: number) => sessions.find((x) => x.id === id)?.name ?? '';
+	const splitNames = $derived(settings?.course?.slice(1, -1).map((p) => p.name) ?? []);
 
 	// Each rider's best run, fastest first.
 	const best = $derived.by(() => {
 		const m = new Map<string, Run>();
 		for (const r of live.runs) {
+			if (running && r.session_id !== running.id) continue;
 			const b = m.get(r.transponder);
 			if (!b || r.elapsed_ms < b.elapsed_ms) m.set(r.transponder, r);
 		}
@@ -53,7 +66,7 @@
 	<div class="page-head">
 		<div>
 			<h1>{settings?.event_name || 'Live timing'}</h1>
-			<p>{settings ? new Date(settings.event_date + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) : ''}</p>
+			<p>{running ? `Now running: ${running.name}` : 'No session running. Start one on the Race day page to file runs under it.'}</p>
 		</div>
 		<div class="row">
 			<a class="btn btn-default" href="/api/runs.csv"><Icon name="download" />Export runs</a>
@@ -96,13 +109,13 @@
 				<h2>Runs</h2>
 				<div class="segmented" role="group" aria-label="Order">
 					<button aria-pressed={view === 'latest'} onclick={() => (view = 'latest')}>Latest</button>
-					<button aria-pressed={view === 'fastest'} onclick={() => (view = 'fastest')}>Leaderboard</button>
+					<button aria-pressed={view === 'fastest'} onclick={() => (view = 'fastest')}>{running ? `${running.name} leaderboard` : 'Leaderboard'}</button>
 				</div>
 			</div>
 			<div class="table-wrap runs">
 				<table>
 					<thead>
-						<tr><th class="num">{view === 'fastest' ? 'Pos' : '#'}</th><th>Rider</th><th>Bib</th><th>Category</th><th class="num">Run</th><th>Started</th><th>Finished</th><th class="num">Time</th></tr>
+						<tr><th class="num">{view === 'fastest' ? 'Pos' : '#'}</th><th>Rider</th><th>Bib</th><th>Session</th><th class="num">Run</th><th>Finished</th>{#each splitNames as n}<th class="num">{n}</th>{/each}<th class="num">Time</th></tr>
 					</thead>
 					<tbody>
 						{#each shown as r, i (r.finish_id)}
@@ -110,14 +123,14 @@
 								<td class="num muted">{view === 'fastest' ? i + 1 : live.runs.length - i}</td>
 								<td>{#if r.participant}<span class="strong">{who(r.participant)}</span>{:else}<span class="mono muted">{r.transponder}</span>{/if}</td>
 								<td>{r.participant?.bib ?? ''}</td>
-								<td class="muted">{r.participant?.category ?? ''}</td>
+								<td class="muted">{sessionName(r.session_id)}</td>
 								<td class="num">{r.run_no}</td>
-								<td class="mono muted">{fmtClock(r.start)}</td>
 								<td class="mono muted">{fmtClock(r.finish)}</td>
+								{#each splitNames as n}<td class="num mono muted">{r.splits?.find((x) => x.point === n) ? fmtElapsed(r.splits.find((x) => x.point === n)!.elapsed_ms) : ''}</td>{/each}
 								<td class="num mono strong">{fmtElapsed(r.elapsed_ms)}</td>
 							</tr>
 						{:else}
-							<tr><td colspan="8" class="empty"><b>No runs yet</b>Runs appear here as riders cross the finish.</td></tr>
+							<tr><td colspan={7 + splitNames.length} class="empty"><b>No runs yet</b>Runs appear here as riders cross the finish.</td></tr>
 						{/each}
 					</tbody>
 				</table>
@@ -140,8 +153,8 @@
 
 	<section class="card" style="margin-top:16px">
 		<div class="card-head">
-			<div><h2>All passings</h2><p class="sub">Every chip read, newest first</p></div>
-			<a class="btn btn-quiet btn-sm" href="/api/passings.csv"><Icon name="download" />Export</a>
+			<div><h2>Latest reads</h2><p class="sub">The most recent chip reads from the box</p></div>
+			<a class="btn btn-default btn-sm" href="/reads">View all chip reads</a>
 		</div>
 		<div class="table-wrap feed">
 			<table>
@@ -154,6 +167,7 @@
 							<td class="mono">{fmtClock(p.timestamp)}</td>
 							<td>
 								<span class={['badge', p.timing_point === settings?.finish_point ? 'brand' : '']}>{p.timing_point}</span>
+								{#if p.flag === 'repeat'}<span class="badge" title="Inside the repeat window, so not counted">Repeat</span>{:else if p.flag === 'assign'}<span class="badge" title="Used to assign this chip to a rider">Assignment</span>{/if}
 								{#if p.detail.stored}<span class="faint small" title="Recorded by the loop and read out of the chip at the box"> stored</span>{/if}
 							</td>
 							<td class="mono">{p.transponder}</td>

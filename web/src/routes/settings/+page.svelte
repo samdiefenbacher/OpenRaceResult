@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, type Settings } from '#lib/api.ts';
-	import Icon from '#lib/Icon.svelte';
-
+	
 	let s = $state<Settings | null>(null);
 	let ports = $state<string[]>([]);
 	let saved = $state('');
@@ -49,8 +48,9 @@
 				<div class="card-head"><h2>Event</h2></div>
 				<div class="card-body stack">
 					<label class="field"><span>Event name</span><input class="input" bind:value={s.event_name} /></label>
-					<div class="cols-2">
-						<label class="field"><span>Race day</span><input class="input" type="date" bind:value={s.event_date} /><span class="hint">Boxes without GPS report time of day only; passings are placed on this date.</span></label>
+					<div class="cols-3">
+						<label class="field"><span>First day</span><input class="input" type="date" bind:value={s.event_date} /></label>
+						<label class="field"><span>Number of days</span><input class="input" type="number" min="1" max="14" bind:value={s.event_days} /><span class="hint">Each day gets its own schedule.</span></label>
 						<label class="field"><span>Time zone</span><input class="input" bind:value={s.timezone} placeholder="This computer's time zone" /><span class="hint">For example America/New_York.</span></label>
 					</div>
 				</div>
@@ -91,41 +91,19 @@
 							<option value="listen">Listen only: read whatever the box sends</option>
 						</select>
 					</label>
+					<label class="field"><span>Ignore repeat reads within</span>
+						<div class="suffix short"><input class="input" type="number" min="0" bind:value={s.dedupe_seconds} /><span>seconds</span></div>
+						<span class="hint">Repeat reads are still kept on the Chip reads page. 0 counts every read.</span>
+					</label>
 					<label class="check"><input type="checkbox" bind:checked={s.auto_start} /> Connect when OpenRaceResult starts</label>
 				</div>
 			</section>
 
 			<section class="card">
-				<div class="card-head"><div><h2>Timing points and runs</h2><p class="sub">How passings are named and paired into run times.</p></div></div>
-				<div class="card-body stack">
-					<div class="cols-2">
-						<label class="field"><span>Reads at this timing box</span><input class="input" bind:value={s.timing_point} /><span class="hint">The box plugged into this computer, usually the finish.</span></label>
-						<label class="field"><span>Ignore repeat reads within</span>
-							<div class="suffix"><input class="input" type="number" min="0" bind:value={s.dedupe_seconds} /><span>seconds</span></div>
-							<span class="hint">0 keeps every read.</span>
-						</label>
-					</div>
-					<div class="field">
-						<span>Loops</span>
-						<span class="hint">Times recorded by a loop (for example at the top of the hill) are named by the loop ID set on the loop box.</span>
-						<div class="loops">
-							{#each s.loop_points as lp, i}
-								<div class="loop">
-									<label class="suffix pre"><span>ID</span><input class="input" type="number" min="1" max="8" bind:value={lp.loop_id} aria-label="Loop ID" /></label>
-									<input class="input" bind:value={lp.name} placeholder="Start" aria-label="Timing point name" />
-									<button type="button" class="btn btn-quiet btn-sm" onclick={() => s && s.loop_points.splice(i, 1)}>Remove</button>
-								</div>
-							{/each}
-							<div><button type="button" class="btn btn-default btn-sm" onclick={() => s && s.loop_points.push({ loop_id: s.loop_points.length + 1, name: '' })}><Icon name="plus" />Add loop</button></div>
-						</div>
-					</div>
-					<label class="field"><span>Name for other loops</span><input class="input" bind:value={s.loop_default} /></label>
-					<div class="cols-2">
-						<label class="field"><span>Runs start at</span><input class="input" bind:value={s.start_point} /></label>
-						<label class="field"><span>Runs end at</span><input class="input" bind:value={s.finish_point} /></label>
-						<label class="field"><span>Shortest possible run</span><div class="suffix"><input class="input" type="number" min="0" bind:value={s.min_run_seconds} /><span>seconds</span></div><span class="hint">Faster pairings are treated as stray reads.</span></label>
-						<label class="field"><span>Longest possible run</span><div class="suffix"><input class="input" type="number" min="1" bind:value={s.max_run_seconds} /><span>seconds</span></div><span class="hint">Starts older than this are dropped.</span></label>
-					</div>
+				<div class="card-head"><div><h2>Course and race day</h2><p class="sub">Timing points, loops and splits are set up on the Course page. Sessions are planned on the Race day page.</p></div></div>
+				<div class="card-body row">
+					<a class="btn btn-default" href="/course">Set up the course</a>
+					<a class="btn btn-default" href="/race">Plan race day</a>
 				</div>
 			</section>
 
@@ -143,8 +121,7 @@
 
 <style>
 	.narrow { max-width: 860px; }
-	.loops { display: grid; gap: 8px; margin-top: 4px; }
-	.loop { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+	.short { max-width: 220px; }
 	.suffix { display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); overflow: hidden; }
 	.suffix .input { border: 0; box-shadow: none; }
 	.suffix span { padding: 0 11px; color: var(--ink-3); font-size: 13px; white-space: nowrap; }

@@ -179,7 +179,13 @@ func open(ctx context.Context, set store.Settings) (io.ReadWriteCloser, error) {
 		defer cancel()
 		return d.DialContext(dctx, "tcp", addr)
 	case "simulator":
-		return NewSimulator(), nil
+		var loops []int // loop IDs on the course, in course order
+		for _, p := range set.CourseOrDefault() {
+			if p.Source == store.SourceLoop {
+				loops = append(loops, p.LoopID)
+			}
+		}
+		return NewSimulator(loops...), nil
 	default:
 		if set.SerialPort == "" {
 			return nil, errors.New("no serial port selected")

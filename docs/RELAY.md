@@ -67,7 +67,7 @@ Close the laptop, lose signal for an hour, quit the app: everything still queued
 
 - `type` is `"test"` for the Relay page's **Test** button.
 - `participant` and `bib` are `null`/`""` for chips not linked to a rider. Tick **Only send chips assigned to a rider** to skip them.
-- `run` is present on the passing that completes a start→finish run. That's normally the finish, or the start when its stored read reaches the box just after the finish read.
+- `run` is present on the passing that completes a start→finish run. That's normally the finish, or the start when its stored read reaches the box just after the finish read. It includes `splits` (one per split point, with `elapsed_ms` from the start and `sector_ms` from the previous point) and the `session_id` of the race-day session it was filed under.
 
 ### Headers
 
@@ -116,7 +116,7 @@ GET https://results.example.com/api/save?bib={bib}&point={timing_point}&time={el
 | `{time}` `{date}` | as reported by the box |
 | `{timestamp}` `{unix_ms}` | resolved wall-clock time (RFC 3339 / ms) |
 | `{timing_point}` `{event_name}` | names from Settings |
-| `{elapsed}` `{elapsed_ms}` `{start_time}` `{run_no}` | run info on finish passings (empty otherwise) |
+| `{elapsed}` `{elapsed_ms}` `{start_time}` `{run_no}` | run info on the passing that completes a run (empty otherwise) |
 
 ## Local live feed
 

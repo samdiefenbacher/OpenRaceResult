@@ -14,9 +14,9 @@ import (
 )
 
 // Simulator behaves like an Active USB Timing Box at the finish of a
-// downhill course with a Store Mode loop at the top: each rider produces a
-// stored loop passing (the start, read out of the tag at the finish) followed
-// by a live passing at the box. It answers the same commands as a decoder,
+// downhill course with Store Mode loops on it: each rider produces a stored
+// passing for every loop (the start and any splits, read out of the tag at
+// the finish) followed by a live passing at the box. It answers the same commands as a decoder,
 // so the whole app can be exercised without hardware.
 type Simulator struct {
 	in  *io.PipeReader // device -> app
@@ -28,14 +28,20 @@ type Simulator struct {
 	pushFrom int // -1 = push disabled
 	closed   chan struct{}
 	once     sync.Once
+	loops    []int // loop IDs in course order; the first is the start
 }
 
 var simChips = []string{"KCBKM93", "ZCMBG52", "HTRWP17", "LMNQA40", "BXVTD88", "PRSKE21", "QWDFG65", "TYNMC09"}
 
-func NewSimulator() *Simulator {
+// NewSimulator simulates a course with the given loop IDs (default: one
+// start loop with ID 1).
+func NewSimulator(loops ...int) *Simulator {
+	if len(loops) == 0 {
+		loops = []int{1}
+	}
 	r, w := io.Pipe()
 	cr, cw := io.Pipe()
-	s := &Simulator{in: r, out: w, cmd: cw, pushFrom: -1, closed: make(chan struct{})}
+	s := &Simulator{in: r, out: w, cmd: cw, pushFrom: -1, closed: make(chan struct{}), loops: loops}
 	go s.commands(cr)
 	go s.race()
 	return s
@@ -138,13 +144,22 @@ func (s *Simulator) race() {
 		finish := time.Now()
 		run := time.Duration(38000+rand.IntN(25000)) * time.Millisecond
 		battery := 2.9 + rand.Float64()*0.2
-		startP := protocol.Passing{Transponder: chip, Date: "0000-00-00", Time: finish.Add(-run).Format("15:04:05.000"),
-			Hits: 1, IsActive: true, Channel: 3, LoopID: 1, LoopOnly: true, Wakeup: 10000 + i, Battery: battery,
-			ActiveFlags: 0x40, BoxName: "SIM-USB", BoxID: "SIM-USB"}
+		var emit []protocol.Passing
+		for k, loop := range s.loops {
+			// loops spread evenly along the run, each sector a little uneven
+			frac := float64(k) / float64(len(s.loops))
+			if k > 0 {
+				frac += (rand.Float64() - 0.5) * 0.08
+			}
+			at := finish.Add(-run + time.Duration(frac*float64(run)))
+			emit = append(emit, protocol.Passing{Transponder: chip, Date: "0000-00-00", Time: at.Format("15:04:05.000"),
+				Hits: 1, IsActive: true, Channel: 3, LoopID: loop, LoopOnly: true, Wakeup: 10000 + i, Battery: battery,
+				ActiveFlags: 0x40, BoxName: "SIM-USB", BoxID: "SIM-USB"})
+		}
 		finishP := protocol.Passing{Transponder: chip, Date: "0000-00-00", Time: finish.Format("15:04:05.000"),
 			Hits: 6 + rand.IntN(10), RSSI: -45 - rand.Float64()*20, IsActive: true, Channel: 3, Wakeup: 10000 + i,
 			Battery: battery, BoxName: "SIM-USB", BoxID: "SIM-USB"}
-		for _, p := range []protocol.Passing{startP, finishP} {
+		for _, p := range append(emit, finishP) {
 			s.mu.Lock()
 			p.PassingNo = len(s.passings) + 1
 			s.passings = append(s.passings, p)

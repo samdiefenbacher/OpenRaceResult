@@ -62,7 +62,9 @@ With a loop box in **Store Mode** at the top of the course, the loop stamps the 
 1. the **stored passing**: `LoopOnly=1` and/or flag `0x40`, with the loop's `LoopID` and the time at the **top**;
 2. a **live passing**: the finish time at the box.
 
-`Settings → Timing points` maps loop IDs to names (default: loop 1 → `Start`). Live reads get the box's point name (default `Finish`). A **run** pairs each finish with the latest unused start of the same chip within `max_run_seconds`.
+The **Course** page lists the timing points in order and matches each loop by its `LoopID` (default: loop 1 = `Start`, the box's own reads = `Finish`). Add a split for every extra loop. A **run** is the chip's start, its splits in course order and its finish. Reads are paired in arrival order, because stored loop times reach the box next to their own finish. Runs shorter than the shortest or longer than the longest possible run are rejected.
+
+Times without GPS are placed on the day the read arrives, so multi-day events need no date changes. A read from just before midnight that arrives just after it goes on the earlier day.
 
 ## GETSTATUS
 

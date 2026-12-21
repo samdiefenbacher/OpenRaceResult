@@ -15,6 +15,7 @@ const (
 	TypeStatus   = "status"   // reader status changed
 	TypeAssign   = "assign"   // a chip was assigned to a participant
 	TypeDelivery = "delivery" // relay stats changed for a destination
+	TypeSchedule = "schedule" // race-day sessions, heats or filed runs changed
 )
 
 type Event struct {

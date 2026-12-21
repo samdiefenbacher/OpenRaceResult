@@ -13,7 +13,8 @@ export const live = $state({
 	armed: 0, // participant waiting for a chip read
 	assigned: null as { participant: Participant; transponder: string } | null,
 	assignError: '',
-	deliveries: {} as Record<number, DeliveryStats>
+	deliveries: {} as Record<number, DeliveryStats>,
+	schedule: 0 // bumps when sessions, heats or filed runs change
 });
 
 const MAX_ROWS = 300;
@@ -62,7 +63,10 @@ function connect() {
 				const p: Passing = ev.data.passing;
 				live.passings = [p, ...live.passings].slice(0, MAX_ROWS);
 				live.fresh = p.id;
-				if (ev.data.run) live.runs = [ev.data.run, ...live.runs];
+				if (ev.data.run) {
+					live.runs = [ev.data.run, ...live.runs.filter((r) => r.finish_id !== ev.data.run.finish_id)];
+					live.schedule++;
+				}
 				break;
 			}
 			case 'raw':
@@ -79,6 +83,9 @@ function connect() {
 					live.armed = 0;
 					live.assignError = ev.data.error;
 				}
+				break;
+			case 'schedule':
+				live.schedule++;
 				break;
 			case 'delivery':
 				live.deliveries[ev.data.destination_id] = ev.data.stats;

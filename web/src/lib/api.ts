@@ -35,11 +35,14 @@ export type Passing = {
 	transponder: string;
 	timestamp: string;
 	timing_point: string;
+	flag: '' | 'repeat' | 'assign';
 	received_at: string;
 	raw: string;
 	detail: PassingDetail;
 	participant: Participant | null;
 };
+
+export type RunSplit = { point: string; at: string; elapsed_ms: number; sector_ms: number };
 
 export type Run = {
 	transponder: string;
@@ -50,7 +53,50 @@ export type Run = {
 	finish: string;
 	elapsed_ms: number;
 	run_no: number;
+	splits?: RunSplit[];
+	session_id: number;
 };
+
+export type CoursePoint = {
+	name: string;
+	role?: 'start' | 'split' | 'finish';
+	source: 'loop' | 'box';
+	loop_id?: number;
+	box_id?: string;
+	distance_m?: number;
+};
+
+export type SessionKind = 'practice' | 'qualifying' | 'heats' | 'final';
+
+export type Session = {
+	id: number;
+	name: string;
+	kind: SessionKind;
+	day: number;
+	position: number;
+	status: 'upcoming' | 'running' | 'done';
+	max_runs: number;
+	advance: number;
+	heat_size: number;
+	category: string;
+	runs: number;
+};
+
+export type Standing = {
+	rank: number;
+	transponder: string;
+	participant: Participant | null;
+	runs: Run[];
+	extra: number;
+	best: Run;
+	gap_ms: number;
+	advances: boolean;
+};
+
+export type HeatLine = { participant: Participant; seed: number; place: number; run: Run | null; advances: boolean };
+export type Heat = { no: number; riders: HeatLine[] };
+export type SessionResults = { session: Session; standings?: Standing[]; heats?: Heat[]; unseeded?: Run[] };
+export type RaceDay = { day: number; date: string };
 
 export type DeviceStatus = {
 	date: string;
@@ -111,6 +157,8 @@ export type Settings = {
 	start_point: string;
 	finish_point: string;
 	max_run_seconds: number;
+	event_days: number;
+	course: CoursePoint[];
 	min_run_seconds: number;
 	timezone: string;
 	source_type: 'serial' | 'tcp' | 'simulator';
@@ -179,6 +227,18 @@ export function fmtClock(iso: string): string {
 	const d = new Date(iso);
 	if (isNaN(d.getTime())) return '';
 	return d.toLocaleTimeString([], { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+
+export const kindLabel: Record<SessionKind, string> = {
+	practice: 'Practice',
+	qualifying: 'Qualifying',
+	heats: 'Heat round',
+	final: 'Final'
+};
+
+export function dayLabel(d: RaceDay, total: number) {
+	const date = new Date(d.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+	return total > 1 ? `Day ${d.day}, ${date}` : date;
 }
 
 export function who(p: Participant | null): string {
